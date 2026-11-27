@@ -1,0 +1,2455 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Silver Vanguard — Dungeon Fighter VR</title>
+<style>
+  html,body{margin:0;height:100%;background:#0b0907;overflow:hidden;font-family:Georgia,serif;color:#e8dcc0}
+  canvas{display:block}
+  #title{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:26px;
+    background:radial-gradient(ellipse at center,rgba(42,32,22,.96) 0%,rgba(11,9,7,.98) 70%);z-index:10;text-align:center;padding:20px}
+  #title h1{font-size:clamp(30px,6vw,70px);letter-spacing:.14em;margin:0;color:#eef1f5;text-shadow:0 0 22px rgba(190,205,230,.45)}
+  #title h2{font-size:clamp(14px,2vw,20px);letter-spacing:.4em;margin:-14px 0 0;color:#c9a45c;font-weight:normal}
+  #title p{margin:0;opacity:.72;max-width:660px;line-height:1.55;font-size:15px}
+  #startSword{width:min(92vw,660px);cursor:pointer;transition:transform .18s,filter .18s;filter:drop-shadow(0 0 6px rgba(180,210,255,.25))}
+  #startSword:hover{transform:scale(1.04);filter:drop-shadow(0 0 22px rgba(170,215,255,.85))}
+  #startSword:active{transform:scale(.97)}
+  #vrNote{font-size:13px;opacity:.6}
+  #startSword.disabled{opacity:.45;cursor:not-allowed;filter:grayscale(.6)}
+  #startSword.disabled:hover{transform:none;filter:grayscale(.6)}
+</style>
+<!-- PeerJS: free WebRTC peer-to-peer networking (join codes, no server of your own needed) -->
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script type="importmap">
+{ "imports": {
+  "three": "https://unpkg.com/three@0.164.1/build/three.module.js",
+  "three/addons/": "https://unpkg.com/three@0.164.1/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="title">
+  <h1>SILVER VANGUARD</h1>
+  <h2>DUNGEON FIGHTER</h2>
+  <svg id="startSword" viewBox="0 0 660 150" role="button" aria-label="Start">
+    <defs>
+      <linearGradient id="bladeG" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="#ffffff"/><stop offset=".45" stop-color="#b9c3cf"/>
+        <stop offset=".55" stop-color="#9aa5b2"/><stop offset="1" stop-color="#eef2f6"/>
+      </linearGradient>
+      <linearGradient id="goldG" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="#ffe6a0"/><stop offset=".5" stop-color="#c9922e"/><stop offset="1" stop-color="#ffdc85"/>
+      </linearGradient>
+      <linearGradient id="gripG" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="#6b4024"/><stop offset=".5" stop-color="#3a2212"/><stop offset="1" stop-color="#5e381e"/>
+      </linearGradient>
+    </defs>
+    <circle cx="36" cy="75" r="22" fill="url(#goldG)" stroke="#5a4210" stroke-width="3"/>
+    <rect x="56" y="62" width="100" height="26" rx="7" fill="url(#gripG)"/>
+    <g stroke="#2a170b" stroke-width="3" opacity=".7">
+      <line x1="70" y1="62" x2="82" y2="88"/><line x1="88" y1="62" x2="100" y2="88"/>
+      <line x1="106" y1="62" x2="118" y2="88"/><line x1="124" y1="62" x2="136" y2="88"/>
+    </g>
+    <rect x="154" y="16" width="24" height="118" rx="7" fill="url(#goldG)" stroke="#5a4210" stroke-width="2"/>
+    <circle cx="166" cy="75" r="7" fill="#7fd0ff" stroke="#3a6a8a" stroke-width="2"/>
+    <polygon points="178,48 572,48 650,75 572,102 178,102" fill="url(#bladeG)" stroke="#6d7782" stroke-width="2"/>
+    <text x="385" y="90" text-anchor="middle" font-family="Georgia,serif" font-size="42" font-weight="bold"
+          letter-spacing="14" fill="#1f242b">START</text>
+  </svg>
+  <p>Fight through dungeons, claim a new weapon from every one you conquer, and collect all 140 — Common, Rare, Epic and Legendary.
+     Play alone or with friends using a join code from the book in your chamber.</p>
+  <div id="vrNote">Checking for VR…</div>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+/* =====================================================================
+   CONFIG — tweak these if something feels off on your headset
+   ===================================================================== */
+const CONFIG = {
+  gripTiltDeg: 0,      // tilt held weapons forward(+)/back(-) in degrees
+  wristSide: 1,        // set to -1 if your knight's forearms attach to the wrong side of the gauntlets
+  moveSpeed: 2.2,      // m/s smooth locomotion (left stick)
+  snapTurnDeg: 30,     // right stick snap turn
+  peerPrefix: 'silver-vanguard-df-v1-',
+  saveKey: 'silverVanguardSave_v1',
+};
+
+/* =====================================================================
+   RENDERER / SCENE
+   ===================================================================== */
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.1;
+renderer.xr.enabled = true;
+renderer.xr.setReferenceSpaceType('local-floor');
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0b0907);
+const camera = new THREE.PerspectiveCamera(72, innerWidth / innerHeight, 0.03, 200);
+camera.rotation.order = 'YXZ';
+camera.position.set(0, 1.65, 0);
+const rig = new THREE.Group();
+rig.add(camera);
+scene.add(rig);
+
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.7;
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+/* =====================================================================
+   UTILITIES
+   ===================================================================== */
+const V3 = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
+const UP = V3(0, 1, 0);
+const _v1 = V3(), _v2 = V3(), _v3 = V3(), _v4 = V3(), _v5 = V3(), _v6 = V3();
+const _q1 = new THREE.Quaternion(), _q2 = new THREE.Quaternion();
+const _e1 = new THREE.Euler(), _m1 = new THREE.Matrix4();
+const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+const lerpK = (rate, dt) => 1 - Math.exp(-rate * dt);
+const r3 = x => Math.round(x * 1000) / 1000;
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = a + 0x6D2B79F5 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+// Closest distance² between segments p1-q1 and p2-q2 (Ericson). Midpoint of closest points -> SEG_HIT
+const SEG_HIT = V3();
+const _sa = V3(), _sb = V3(), _sc = V3(), _sd = V3(), _se = V3();
+function segSegDist2(p1, q1, p2, q2) {
+  const d1 = _sa.subVectors(q1, p1), d2 = _sb.subVectors(q2, p2), r = _sc.subVectors(p1, p2);
+  const a = d1.dot(d1), e = d2.dot(d2), f = d2.dot(r);
+  let s, t;
+  if (a <= 1e-9 && e <= 1e-9) { SEG_HIT.copy(p1); return r.lengthSq(); }
+  if (a <= 1e-9) { s = 0; t = clamp(f / e, 0, 1); }
+  else {
+    const c = d1.dot(r);
+    if (e <= 1e-9) { t = 0; s = clamp(-c / a, 0, 1); }
+    else {
+      const b = d1.dot(d2), den = a * e - b * b;
+      s = den !== 0 ? clamp((b * f - c * e) / den, 0, 1) : 0;
+      t = (b * s + f) / e;
+      if (t < 0) { t = 0; s = clamp(-c / a, 0, 1); }
+      else if (t > 1) { t = 1; s = clamp((b - c) / a, 0, 1); }
+    }
+  }
+  const c1 = _sd.copy(p1).addScaledVector(d1, s), c2 = _se.copy(p2).addScaledVector(d2, t);
+  SEG_HIT.copy(c1).add(c2).multiplyScalar(0.5);
+  return c1.distanceToSquared(c2);
+}
+function makeCanvasTexture(size, paint) {
+  const c = document.createElement('canvas'); c.width = c.height = size;
+  paint(c.getContext('2d'), size);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 4;
+  return t;
+}
+function scaleUV(geo, sx, sy) {
+  const uv = geo.attributes.uv;
+  for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * sx, uv.getY(i) * sy);
+  uv.needsUpdate = true; return geo;
+}
+function noise(g, S, n, alpha) {
+  for (let i = 0; i < n; i++) {
+    const v = Math.random() < 0.5 ? 0 : 255;
+    g.fillStyle = `rgba(${v},${v},${v},${Math.random() * alpha})`;
+    g.fillRect(Math.random() * S, Math.random() * S, 2, 2);
+  }
+}
+
+/* =====================================================================
+   TEXTURES & MATERIALS
+   ===================================================================== */
+const TEX = {
+  stone: makeCanvasTexture(512, (g, S) => {
+    g.fillStyle = '#2a2622'; g.fillRect(0, 0, S, S);
+    const n = 4, t = S / n;
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+      const off = (j % 2) * t / 2, l = 30 + Math.random() * 16;
+      g.fillStyle = `hsl(32,7%,${l}%)`;
+      for (const ox of [0, -S]) g.fillRect(i * t + off + 4 + ox, j * t + 4, t - 8, t - 8);
+    }
+    noise(g, S, 9000, 0.18);
+  }),
+  brick: makeCanvasTexture(512, (g, S) => {
+    g.fillStyle = '#1d1a17'; g.fillRect(0, 0, S, S);
+    const rows = 8, bh = S / rows, bw = S / 4;
+    for (let j = 0; j < rows; j++) for (let i = -1; i < 5; i++) {
+      const off = (j % 2) * bw / 2, l = 24 + Math.random() * 14;
+      g.fillStyle = `hsl(${25 + Math.random() * 10},${8 + Math.random() * 6}%,${l}%)`;
+      g.fillRect(i * bw + off + 3, j * bh + 3, bw - 6, bh - 6);
+    }
+    noise(g, S, 8000, 0.2);
+  }),
+  wood: makeCanvasTexture(256, (g, S) => {
+    g.fillStyle = '#6a4526'; g.fillRect(0, 0, S, S);
+    for (let i = 0; i < 70; i++) {
+      g.strokeStyle = `rgba(${40 + Math.random() * 40},${22 + Math.random() * 20},10,${0.25 + Math.random() * 0.4})`;
+      g.lineWidth = 1 + Math.random() * 2; g.beginPath();
+      const x = Math.random() * S; g.moveTo(x, 0);
+      g.bezierCurveTo(x + 6, S * 0.3, x - 6, S * 0.7, x + 3, S); g.stroke();
+    }
+  }),
+};
+
+const MAT = {
+  silver: new THREE.MeshStandardMaterial({ color: 0xdfe4ea, metalness: 1, roughness: 0.16, envMapIntensity: 1.8 }),
+  chain: new THREE.MeshStandardMaterial({ color: 0x3a3d42, metalness: 0.9, roughness: 0.5 }),
+  visor: new THREE.MeshStandardMaterial({ color: 0x050505, roughness: 1 }),
+  leather: new THREE.MeshStandardMaterial({ color: 0x4a2e1a, roughness: 0.85 }),
+  gold: new THREE.MeshStandardMaterial({ color: 0xd6aa48, metalness: 1, roughness: 0.3 }),
+  floor: new THREE.MeshStandardMaterial({ map: TEX.stone, roughness: 0.92 }),
+  wall: new THREE.MeshStandardMaterial({ map: TEX.brick, roughness: 0.95, side: THREE.DoubleSide }),
+  ceil: new THREE.MeshStandardMaterial({ map: TEX.stone, color: 0x8a8480, roughness: 1, side: THREE.DoubleSide }),
+  wood: new THREE.MeshStandardMaterial({ map: TEX.wood, roughness: 0.8 }),
+  iron: new THREE.MeshStandardMaterial({ color: 0x2b2b2e, metalness: 0.85, roughness: 0.55 }),
+  flame: new THREE.MeshBasicMaterial({ color: 0xffa040, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false }),
+  flameCore: new THREE.MeshBasicMaterial({ color: 0xfff0b0 }),
+  banner: new THREE.MeshStandardMaterial({ color: 0x7a1416, roughness: 0.9, side: THREE.DoubleSide }),
+  parchment: new THREE.MeshStandardMaterial({ color: 0xe9dcb8, roughness: 0.9 }),
+  bookCover: new THREE.MeshStandardMaterial({ color: 0x5a1e12, roughness: 0.6, emissive: 0x3a1000, emissiveIntensity: 0.4 }),
+};
+
+MAT.sand = new THREE.MeshStandardMaterial({ map: TEX.stone, color: 0xd9bd8f, roughness: 1 });
+
+/* =====================================================================
+   WEAPONS — 4 categories x 35 weapons (real + invented)
+   ===================================================================== */
+const RARITIES = [
+  { key: 'common', label: 'COMMON', color: '#c4cad1', mult: 1.00 },
+  { key: 'rare', label: 'RARE', color: '#4da3ff', mult: 1.30 },
+  { key: 'epic', label: 'EPIC', color: '#c06bff', mult: 1.65 },
+  { key: 'legendary', label: 'LEGENDARY', color: '#ffb627', mult: 2.10 },
+];
+const RAR = Object.fromEntries(RARITIES.map(r => [r.key, r]));
+RAR.starter = { key: 'starter', label: 'STARTER', color: '#e8dcc0', mult: 1 };
+
+// Model-space: origin = default grip point, blade/head along +Y, edge/"forward" along -Z.
+const TYPES = {
+  dagger:     { grip: [-0.05, 0.05], len: 0.26, w: 0.036, guard: 0.10, hit: [0.10, 0.36], r: 0.03, dmg: 14, cls: 'blade' },
+  sword:      { grip: [-0.06, 0.07], len: 0.72, w: 0.05, guard: 0.19, hit: [0.14, 0.82], r: 0.035, dmg: 22, cls: 'blade' },
+  longsword:  { grip: [-0.17, 0.07], len: 0.92, w: 0.05, guard: 0.23, hit: [0.14, 1.02], r: 0.035, dmg: 27, cls: 'blade' },
+  greatsword: { grip: [-0.30, 0.08], len: 1.18, w: 0.066, guard: 0.34, hit: [0.18, 1.30], r: 0.04, dmg: 35, cls: 'blade' },
+  falchion:   { grip: [-0.06, 0.07], len: 0.66, w: 0.075, guard: 0.16, hit: [0.14, 0.76], r: 0.04, dmg: 24, cls: 'blade', curve: 0.03, single: true },
+  sabre:      { grip: [-0.07, 0.07], len: 0.80, w: 0.045, guard: 0.15, hit: [0.14, 0.90], r: 0.035, dmg: 22, cls: 'blade', curve: 0.09, single: true },
+  rapier:     { grip: [-0.07, 0.06], len: 0.98, w: 0.022, guard: 0.12, hit: [0.14, 1.07], r: 0.025, dmg: 19, cls: 'blade' },
+  axe:        { grip: [-0.32, 0.22], top: 0.38, hit: [0.24, 0.42], r: 0.10, dmg: 27, cls: 'axe' },
+  greataxe:   { grip: [-0.60, 0.50], top: 0.78, hit: [0.55, 0.82], r: 0.14, dmg: 38, cls: 'greataxe' },
+  mace:       { grip: [-0.12, 0.25], top: 0.50, hit: [0.38, 0.56], r: 0.08, dmg: 25, cls: 'mace' },
+  morningstar:{ grip: [-0.15, 0.30], top: 0.56, hit: [0.44, 0.64], r: 0.10, dmg: 28, cls: 'star' },
+  hammer:     { grip: [-0.40, 0.42], top: 0.64, hit: [0.50, 0.68], r: 0.11, dmg: 34, cls: 'hammer' },
+  pick:       { grip: [-0.35, 0.36], top: 0.58, hit: [0.46, 0.62], r: 0.14, dmg: 30, cls: 'pick' },
+  club:       { grip: [-0.10, 0.12], top: 0.72, hit: [0.25, 0.72], r: 0.06, dmg: 16, cls: 'club' },
+  spear:      { grip: [-0.90, 0.60], top: 0.96, hit: [0.96, 1.24], r: 0.04, dmg: 26, cls: 'spear' },
+  trident:    { grip: [-0.90, 0.60], top: 0.92, hit: [0.92, 1.18], r: 0.08, dmg: 28, cls: 'trident' },
+  halberd:    { grip: [-0.90, 0.70], top: 1.06, hit: [0.82, 1.32], r: 0.12, dmg: 37, cls: 'halberd' },
+  glaive:     { grip: [-0.90, 0.60], top: 0.86, hit: [0.86, 1.44], r: 0.06, dmg: 33, cls: 'glaive' },
+  scythe:     { grip: [-0.90, 0.60], top: 0.92, hitA: [0, 0.90, -0.06], hitB: [0, 0.80, -0.58], r: 0.10, dmg: 33, cls: 'scythe' },
+};
+for (const T of Object.values(TYPES)) {
+  T.hitA = T.hitA || [0, T.hit[0], 0];
+  T.hitB = T.hitB || [0, T.hit[1], 0];
+}
+
+const WEAPON_TEXT = {
+common: `Rusty Shortsword|sword
+Iron Arming Sword|sword
+Bronze Gladius|sword
+Squire's Longsword|longsword
+Training Longsword|longsword
+Footman's Falchion|falchion
+Messer|falchion
+Bandit's Sabre|sabre
+Iron Dagger|dagger
+Seax|dagger
+Rondel Dagger|dagger
+Dirk|dagger
+Peasant's Hatchet|axe
+Woodcutter's Axe|axe
+Bearded Axe|axe
+Hand Axe|axe
+Wooden Club|club
+Cudgel|club
+Bone Club|club
+Iron Mace|mace
+Flanged Mace|mace
+Knotted Morningstar|morningstar
+Iron Warhammer|hammer
+Stone Maul|hammer
+Miner's Pick|pick
+Militia Spear|spear
+Boar Spear|spear
+Short Spear|spear
+Fisherman's Trident|trident
+Billhook|glaive
+Guard's Glaive|glaive
+Farmer's Scythe|scythe
+Tin Crown Blade|sword
+Mudfang Cleaver|falchion
+Goblin Shiv|dagger`,
+rare: `Bastard Sword|longsword
+Claymore|greatsword
+Zweihander|greatsword
+Estoc|rapier
+Rapier|rapier
+Kriegsmesser|falchion
+Scimitar|sabre
+Dane Axe|greataxe
+Bardiche|greataxe
+Poleaxe|halberd
+Halberd|halberd
+Lucerne Hammer|halberd
+Morning Star|morningstar
+Holy Water Sprinkler|morningstar
+Bec de Corbin|pick
+War Pick|pick
+Partisan|spear
+Winged Spear|spear
+Ranseur|trident
+Voulge|glaive
+Guisarme|glaive
+Main-Gauche|dagger
+Stiletto|dagger
+Horseman's Mace|mace
+Maul|hammer
+Spiked Club|club
+Ironbark Maul|hammer
+Moonsteel Dirk|dagger
+Ember Hatchet|axe
+Wolfjaw Axe|axe
+Frostbite Spear|spear
+Thornmace|mace
+Gravewarden Blade|sword
+Reaper's Sickle|scythe
+Stormwake Sabre|sabre`,
+epic: `Ulfberht|sword
+Sword of Saint Maurice|longsword
+Black Prince's Blade|longsword
+Flamberge|greatsword
+Executioner's Sword|greatsword
+Lochaber Axe|greataxe
+Godendag|club
+Dragonbone Greatsword|greatsword
+Shadowfang Dagger|dagger
+Bloodmoon Scythe|scythe
+Thunderclap Warhammer|hammer
+Venomstrike Rapier|rapier
+Wyvern Glaive|glaive
+Sunforged Mace|mace
+Abyssal Cleaver|falchion
+Crystal Halberd|halberd
+Obsidian Greataxe|greataxe
+Spectral Sabre|sabre
+Stormcaller Trident|trident
+Emberheart Longsword|longsword
+Frostwarden Axe|axe
+Nightshade Stiletto|dagger
+Ironclad Morningstar|morningstar
+Wraithbone Pick|pick
+Hellfire Spear|spear
+Gilded Partisan|spear
+Runecarved Seax|dagger
+Banshee's Wail|sabre
+Titanfall Maul|hammer
+Serpent's Coil|rapier
+Duskreaver|longsword
+Blackthorn Club|club
+Starforged Claymore|greatsword
+Plaguebringer Flail|morningstar
+Valkyrie Glaive|glaive`,
+legendary: `Excalibur|longsword
+Durendal|longsword
+Joyeuse|sword
+Curtana|sword
+Gram|greatsword
+Tyrfing|sword
+Hrunting|sword
+Caladbolg|greatsword
+Clarent|longsword
+Arondight|longsword
+Kusanagi|sabre
+Gae Bulg|spear
+Gungnir|spear
+Mjolnir|hammer
+Hauteclere|sword
+Almace|sword
+Carnwennan|dagger
+Rhongomyniad|spear
+Skofnung|sword
+Godslayer|greatsword
+Worldsplitter|greataxe
+Eclipse Reaper|scythe
+Phoenix Glaive|glaive
+Starfall|greatsword
+Voidrender|falchion
+Heavensfall Hammer|hammer
+Kingsbane|longsword
+Titanbreaker Maul|hammer
+Eternal Flame|longsword
+Leviathan's Trident|trident
+Lionheart|sword
+Wyrmheart|greatsword
+Celestial Halberd|halberd
+Soulfire Morningstar|morningstar
+Thornking's Mace|mace`,
+};
+
+// name keyword -> [metal color, glow color]
+const THEMES = [
+  [/frost|ice|winter/i, 0xcfeeff, 0x5fc8ff],
+  [/ember|flame|fire|phoenix|hell|soulfire|sunforged/i, 0xffc58a, 0xff6a10],
+  [/blood|wyrm/i, 0xb03a3a, 0xff2030],
+  [/venom|plague|serpent|nightshade/i, 0x86b46a, 0x50ff70],
+  [/shadow|void|abyss|night|dusk|eclipse|wraith|banshee|spectral|grave/i, 0x6a5a8c, 0x9a4dff],
+  [/storm|thunder|valkyrie|heaven|celestial|star|mjolnir|gungnir/i, 0xd8e4ff, 0x80a8ff],
+  [/gold|gilded|king|lion|crown|joyeuse|curtana|excalibur|durendal|hauteclere/i, 0xffd47a, 0xfff1b0],
+  [/moon|moonsteel|arondight|clarent/i, 0xe6ecf5, 0xbfd8ff],
+  [/bone|dragonbone/i, 0xe6dcc4, 0xfff4d6],
+  [/obsidian|black/i, 0x2a2730, 0xff4422],
+  [/crystal/i, 0xa8f0ff, 0x7fe9ff],
+  [/dragon|wyvern/i, 0xa04a34, 0xff5020],
+  [/leviathan/i, 0x4fa0a0, 0x40ffe0],
+  [/titan|world|god/i, 0xe8e0d0, 0xffe0a0],
+  [/rust|mud|goblin/i, 0x7d5636, 0],
+  [/bronze/i, 0xc08a4a, 0],
+  [/^iron|ironclad|ironbark/i, 0x777c83, 0],
+];
+const RAR_BASE = {
+  starter:   { metal: 0xb3bac2, rough: 0.32, accent: 0x6a6e73, glow: 0, glowI: 0 },
+  common:    { metal: 0x8e959c, rough: 0.48, accent: 0x55595e, glow: 0, glowI: 0 },
+  rare:      { metal: 0xc9d1d9, rough: 0.28, accent: 0xb08d3c, glow: 0, glowI: 0 },
+  epic:      { metal: 0xb7a6dc, rough: 0.22, accent: 0x2b2b33, glow: 0xa060ff, glowI: 0.45 },
+  legendary: { metal: 0xffe0a0, rough: 0.15, accent: 0xd9ab3a, glow: 0xfff0c0, glowI: 1.1 },
+};
+function makeDef(id, name, type, rarity) {
+  if (!TYPES[type]) throw new Error('Unknown weapon type ' + type + ' for ' + name);
+  const d = { id, name, type, rarity, ...RAR_BASE[rarity] };
+  for (const [re, metal, glow] of THEMES) {
+    if (re.test(name)) { d.metal = metal; if (glow) d.glow = glow; break; }
+  }
+  if (rarity === 'common' || rarity === 'rare' || rarity === 'starter') d.glowI = 0;
+  d.dmg = Math.round(TYPES[type].dmg * RAR[rarity].mult);
+  return d;
+}
+const WEAPONS = [], WEAPON_BY_ID = {}, WEAPON_BY_NAME = {};
+const STARTER = makeDef('basic', 'Basic Sword', 'sword', 'starter');
+WEAPON_BY_ID.basic = STARTER; WEAPON_BY_NAME[STARTER.name] = STARTER;
+for (const r of RARITIES) {
+  WEAPON_TEXT[r.key].trim().split('\n').forEach((line, i) => {
+    const [name, type] = line.split('|').map(s => s.trim());
+    const d = makeDef(r.key[0] + (i + 1), name, type, r.key);
+    WEAPONS.push(d); WEAPON_BY_ID[d.id] = d; WEAPON_BY_NAME[name] = d;
+  });
+}
+const WEAPONS_OF = rk => WEAPONS.filter(w => w.rarity === rk);
+
+/* ---------- weapon geometry ---------- */
+function bladeGeo(len, w, curve = 0, single = false, wavy = false) {
+  const s = new THREE.Shape();
+  const tip = Math.min(len * 0.25, w * 2.2), body = len - tip, N = wavy ? 30 : 14;
+  const edge = (y, side) => {
+    const k = y / len;
+    let hw = w / 2 * (1 - 0.3 * k);
+    if (wavy) hw *= 1 + 0.18 * Math.sin(y * 28);
+    if (single && side < 0) hw *= 0.55;
+    return [curve * k * k + side * hw, y];
+  };
+  s.moveTo(...edge(0, 1));
+  for (let i = 1; i <= N; i++) s.lineTo(...edge(body * i / N, 1));
+  s.lineTo(curve + (single ? -w * 0.2 : 0), len);
+  for (let i = N; i >= 0; i--) s.lineTo(...edge(body * i / N, -1));
+  const g = new THREE.ExtrudeGeometry(s, { depth: 0.005, bevelEnabled: true, bevelThickness: 0.0035, bevelSize: 0.003, bevelSegments: 1, curveSegments: 2 });
+  g.translate(0, 0, -0.0025); g.rotateY(Math.PI / 2);   // shape +X (edge) -> model -Z
+  return g;
+}
+function extrudeShape(pts, thick) {
+  const s = new THREE.Shape(); s.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) s.lineTo(pts[i][0], pts[i][1]);
+  const g = new THREE.ExtrudeGeometry(s, { depth: thick, bevelEnabled: true, bevelThickness: 0.003, bevelSize: 0.003, bevelSegments: 1 });
+  g.translate(0, 0, -thick / 2); g.rotateY(Math.PI / 2); return g;
+}
+const AXE_PTS = [[0, 0.035], [0.05, 0.03], [0.1, 0.07], [0.135, 0.085], [0.152, 0.0], [0.14, -0.085], [0.118, -0.078], [0.05, -0.035], [0, -0.035]];
+const SCYTHE_PTS = [[0, 0.03], [0.18, 0.05], [0.36, 0.03], [0.52, -0.04], [0.63, -0.15], [0.5, -0.065], [0.34, -0.025], [0.16, -0.015], [0, -0.03]];
+const matCache = new Map();
+function weaponMats(def) {
+  let m = matCache.get(def.id); if (m) return m;
+  const bone = /bone/i.test(def.name);
+  m = {
+    blade: new THREE.MeshStandardMaterial({ color: def.metal, metalness: bone ? 0 : 1, roughness: bone ? 0.6 : def.rough, emissive: def.glow || 0, emissiveIntensity: def.glowI }),
+    accent: new THREE.MeshStandardMaterial({ color: def.accent, metalness: 1, roughness: 0.35 }),
+    wood: new THREE.MeshStandardMaterial({ color: bone ? 0xe2d8c2 : (def.rarity === 'legendary' || /black/i.test(def.name) ? 0x3a2414 : 0x9a6a40), map: bone ? null : TEX.wood, roughness: 0.75 }),
+    leather: new THREE.MeshStandardMaterial({ color: def.rarity === 'legendary' ? 0x5a1010 : def.rarity === 'epic' ? 0x24182e : 0x3b2416, roughness: 0.85 }),
+    gem: new THREE.MeshBasicMaterial({ color: def.glow || 0x9fd8ff }),
+  };
+  matCache.set(def.id, m); return m;
+}
+function buildWeaponModel(def) {
+  const T = TYPES[def.type], M = weaponMats(def), g = new THREE.Group();
+  const add = (geo, mat, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) => {
+    const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.rotation.set(rx, ry, rz); g.add(m); return m;
+  };
+  const shaft = (y0, y1, r = 0.017, mat = M.wood) => add(new THREE.CylinderGeometry(r, r, y1 - y0, 10), mat, 0, (y0 + y1) / 2, 0);
+  const wrap = (y0, y1, r = 0.02) => add(new THREE.CylinderGeometry(r, r, y1 - y0, 10), M.leather, 0, (y0 + y1) / 2, 0);
+  const spike = (pos, dir, len = 0.05, r = 0.013) => {
+    const m = add(new THREE.ConeGeometry(r, len, 6), M.blade);
+    m.position.copy(pos).addScaledVector(dir, len / 2);
+    m.quaternion.setFromUnitVectors(UP, dir); return m;
+  };
+  const top = T.top;
+  switch (T.cls) {
+    case 'blade': {
+      const [g0, g1] = T.grip;
+      wrap(g0, g1, def.type === 'dagger' ? 0.015 : 0.017);
+      add(new THREE.SphereGeometry(def.type === 'dagger' ? 0.02 : 0.028, 12, 10), M.accent, 0, g0 - 0.018, 0);
+      add(new THREE.BoxGeometry(0.028, 0.026, T.guard), M.accent, 0, g1 + 0.013, 0);
+      if (def.type === 'rapier') add(new THREE.SphereGeometry(0.05, 14, 8, 0, Math.PI * 2, 0, Math.PI / 2), M.accent, 0, g1 - 0.01, 0);
+      add(bladeGeo(T.len, T.w, T.curve || 0, !!T.single, /flamberge/i.test(def.name)), M.blade, 0, g1 + 0.026, 0);
+      if (def.rarity === 'legendary' || def.rarity === 'epic') add(new THREE.SphereGeometry(0.012, 10, 8), M.gem, 0.016, g1 + 0.013, 0);
+      break;
+    }
+    case 'axe': case 'greataxe': {
+      const big = T.cls === 'greataxe', sc = big ? 1.75 : 1;
+      shaft(T.grip[0] - 0.02, top + 0.03, big ? 0.02 : 0.017);
+      wrap(T.grip[0], T.grip[0] + 0.12, big ? 0.023 : 0.02);
+      const head = extrudeShape(AXE_PTS.map(([x, y]) => [x * sc, y * sc]), 0.012);
+      add(head, M.blade, 0, top - 0.06 * sc, 0);
+      if (/world|obsidian|titan|frost|dane/i.test(def.name)) add(head, M.blade, 0, top - 0.06 * sc, 0, 0, Math.PI, 0);
+      add(new THREE.CylinderGeometry(0.025, 0.025, 0.09 * sc, 10), M.accent, 0, top - 0.06 * sc, 0);
+      break;
+    }
+    case 'mace': {
+      shaft(T.grip[0] - 0.02, top - 0.02, 0.015, M.accent);
+      wrap(T.grip[0], T.grip[1]);
+      add(new THREE.SphereGeometry(0.045, 14, 10), M.blade, 0, top - 0.03, 0);
+      for (let k = 0; k < 7; k++) {
+        const a = k / 7 * Math.PI * 2;
+        add(new THREE.BoxGeometry(0.05, 0.11, 0.01), M.blade, Math.cos(a) * 0.04, top - 0.03, Math.sin(a) * 0.04, 0, -a, 0);
+      }
+      if (/thorn|sun/i.test(def.name)) spike(V3(0, top + 0.015, 0), UP, 0.07);
+      break;
+    }
+    case 'star': {
+      shaft(T.grip[0] - 0.02, top - 0.05, 0.018);
+      wrap(T.grip[0], T.grip[1], 0.021);
+      const c = V3(0, top - 0.0, 0);
+      add(new THREE.SphereGeometry(0.06, 14, 10), M.blade, 0, c.y, 0);
+      for (let k = 0; k < 14; k++) {
+        const y = 1 - (k + 0.5) / 14 * 2, rr = Math.sqrt(1 - y * y), a = k * 2.399963;
+        const d = V3(Math.cos(a) * rr, y, Math.sin(a) * rr);
+        spike(c.clone().addScaledVector(d, 0.055), d, 0.05, 0.012);
+      }
+      break;
+    }
+    case 'hammer': {
+      shaft(T.grip[0] - 0.02, top + 0.02, 0.019);
+      wrap(T.grip[0], T.grip[0] + 0.15, 0.022);
+      const big = /maul/i.test(def.name);
+      add(new THREE.BoxGeometry(big ? 0.11 : 0.07, big ? 0.11 : 0.07, big ? 0.24 : 0.16), M.blade, 0, top - 0.03, 0);
+      if (!big) spike(V3(0, top - 0.03, 0.08), V3(0, 0, 1), 0.09, 0.02);
+      spike(V3(0, top + 0.005, 0), UP, 0.06, 0.015);
+      break;
+    }
+    case 'pick': {
+      shaft(T.grip[0] - 0.02, top + 0.03, 0.017);
+      wrap(T.grip[0], T.grip[0] + 0.14);
+      add(new THREE.BoxGeometry(0.04, 0.05, 0.06), M.accent, 0, top - 0.02, 0);
+      spike(V3(0, top - 0.02, -0.03), V3(0, -0.15, -1).normalize(), 0.27, 0.02);
+      add(new THREE.BoxGeometry(0.045, 0.045, 0.06), M.blade, 0, top - 0.02, 0.05);
+      break;
+    }
+    case 'club': {
+      add(new THREE.CylinderGeometry(0.056, 0.022, top - T.grip[0] + 0.02, 12), M.wood, 0, (top + T.grip[0]) / 2, 0);
+      if (/spik|thorn|godendag/i.test(def.name)) {
+        for (let k = 0; k < 12; k++) {
+          const a = k * 2.1, y = top - 0.05 - (k % 4) * 0.08;
+          const d = V3(Math.cos(a), 0.15, Math.sin(a)).normalize();
+          spike(V3(Math.cos(a) * 0.045, y, Math.sin(a) * 0.045), d, 0.04, 0.009);
+        }
+      }
+      if (/godendag/i.test(def.name)) spike(V3(0, top + 0.01, 0), UP, 0.16, 0.018);
+      break;
+    }
+    case 'spear': case 'trident': case 'halberd': case 'glaive': case 'scythe': {
+      shaft(T.grip[0] - 0.03, top + 0.02, 0.016);
+      add(new THREE.CylinderGeometry(0.02, 0.02, 0.04, 8), M.accent, 0, T.grip[0] - 0.04, 0);
+      add(new THREE.CylinderGeometry(0.021, 0.019, 0.08, 10), M.accent, 0, top - 0.02, 0);
+      if (T.cls === 'spear') {
+        add(bladeGeo(0.28, 0.06), M.blade, 0, top + 0.01, 0);
+        if (/winged|partisan|gilded/i.test(def.name)) add(new THREE.BoxGeometry(0.02, 0.02, 0.14), M.accent, 0, top + 0.01, 0);
+      } else if (T.cls === 'trident') {
+        add(new THREE.BoxGeometry(0.02, 0.02, 0.17), M.blade, 0, top + 0.03, 0);
+        for (const z of [-0.075, 0, 0.075]) {
+          add(new THREE.CylinderGeometry(0.006, 0.008, 0.2, 6), M.blade, 0, top + 0.13, z);
+          spike(V3(0, top + 0.23, z), UP, 0.05, 0.012);
+        }
+      } else if (T.cls === 'halberd') {
+        add(extrudeShape(AXE_PTS.map(([x, y]) => [x * 1.3, y * 1.3]), 0.01), M.blade, 0, top - 0.17, 0);
+        spike(V3(0, top - 0.17, 0.02), V3(0, 0.25, 1).normalize(), 0.12, 0.016);
+        add(bladeGeo(0.26, 0.04), M.blade, 0, top + 0.01, 0);
+        if (/lucerne/i.test(def.name)) add(new THREE.BoxGeometry(0.05, 0.05, 0.05), M.blade, 0, top - 0.17, -0.03);
+      } else if (T.cls === 'glaive') {
+        add(bladeGeo(0.58, 0.075, 0.06, true), M.blade, 0, top + 0.01, 0);
+      } else {
+        add(extrudeShape(SCYTHE_PTS, 0.006), M.blade, 0, top - 0.04, 0);
+      }
+      break;
+    }
+  }
+  return g;
+}
+
+/* ---------- Weapon object (grabbable) ---------- */
+class Weapon {
+  constructor(def, visualOnly = false) {
+    this.def = def; this.T = TYPES[def.type];
+    this.root = new THREE.Group(); this.holder = new THREE.Group();
+    this.holder.rotation.x = -Math.PI / 2 + CONFIG.gripTiltDeg * Math.PI / 180;
+    this.model = buildWeaponModel(def);
+    this.root.add(this.holder); this.holder.add(this.model); scene.add(this.root);
+    this.holdY = 0; this.primary = null; this.secondary = null; this.secY = 0;
+    this.vel = V3(); this.resting = false; this.visualOnly = visualOnly;
+    this.hitA = V3(...this.T.hitA); this.hitB = V3(...this.T.hitB);
+    this.wa = V3(); this.wb = V3(); this.tipPrev = V3(); this.tipVel = V3(); this.first = true;
+  }
+  setHoldY(y) { this.holdY = y; this.model.position.y = -y; }
+  get twoHand() { return !!(this.primary && this.secondary); }
+  dispose() { scene.remove(this.root); }
+}
+
+/* =====================================================================
+   SAVE DATA (keeps your unlocked weapons)
+   ===================================================================== */
+function loadSave() {
+  try {
+    const s = JSON.parse(localStorage.getItem(CONFIG.saveKey) || 'null');
+    if (s && Array.isArray(s.unlocked)) {
+      s.unlocked = s.unlocked.filter(id => WEAPON_BY_ID[id]);
+      s.name = (s.name || 'Knight').slice(0, 12);
+      s.cleared = s.cleared | 0;
+      if (!WEAPON_BY_ID[s.equipped] || (s.equipped !== 'basic' && !s.unlocked.includes(s.equipped))) s.equipped = 'basic';
+      return s;
+    }
+  } catch (e) { /* ignore corrupt save */ }
+  return { name: 'Knight', unlocked: [], cleared: 0, equipped: 'basic' };
+}
+const save = loadSave();
+function persist() { try { localStorage.setItem(CONFIG.saveKey, JSON.stringify(save)); } catch (e) { } }
+const isUnlocked = id => id === 'basic' || save.unlocked.includes(id);
+
+function rollReward(level) {
+  const odds = {
+    legendary: Math.min(10, 3 + level * 0.25),
+    epic: Math.min(22, 12 + level * 0.5),
+    rare: 28,
+  };
+  odds.common = 100 - odds.legendary - odds.epic - odds.rare;
+  const avail = RARITIES.filter(r => WEAPONS_OF(r.key).some(w => !isUnlocked(w.id)));
+  if (!avail.length) return null;
+  const total = avail.reduce((a, r) => a + odds[r.key], 0);
+  let x = Math.random() * total, pick = avail[avail.length - 1];
+  for (const r of avail) { x -= odds[r.key]; if (x <= 0) { pick = r; break; } }
+  const locked = WEAPONS_OF(pick.key).filter(w => !isUnlocked(w.id));
+  return locked[Math.floor(Math.random() * locked.length)];
+}
+
+/* =====================================================================
+   SOUND (synthesized, no files needed)
+   ===================================================================== */
+const Sound = {
+  ctx: null, master: null, noise: null,
+  init() {
+    if (this.ctx) { this.ctx.resume?.(); return; }
+    const C = window.AudioContext || window.webkitAudioContext; if (!C) return;
+    this.ctx = new C(); this.master = this.ctx.createGain(); this.master.gain.value = 0.6;
+    this.master.connect(this.ctx.destination);
+    const len = this.ctx.sampleRate, b = this.ctx.createBuffer(1, len, this.ctx.sampleRate), d = b.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+    this.noise = b;
+  },
+  tone(freq, dur, type = 'sine', vol = 0.3, slide = 0) {
+    const c = this.ctx; if (!c) return;
+    const o = c.createOscillator(), g = c.createGain(), t = c.currentTime;
+    o.type = type; o.frequency.setValueAtTime(freq, t);
+    if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(20, freq * slide), t + dur);
+    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    o.connect(g).connect(this.master); o.start(t); o.stop(t + dur + 0.05);
+  },
+  burst(dur, freq, q, vol, type = 'bandpass') {
+    const c = this.ctx; if (!c) return;
+    const s = c.createBufferSource(), f = c.createBiquadFilter(), g = c.createGain(), t = c.currentTime;
+    s.buffer = this.noise; f.type = type; f.frequency.value = freq; f.Q.value = q;
+    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    s.connect(f).connect(g).connect(this.master); s.start(t, Math.random() * 0.5); s.stop(t + dur + 0.05);
+  },
+  clang(v = 1) { this.burst(0.25, 3200, 2, 0.45 * v); this.tone(1700 + Math.random() * 700, 0.55, 'triangle', 0.14 * v); this.tone(2700 + Math.random() * 500, 0.35, 'sine', 0.07 * v); },
+  thud(v = 1) { this.burst(0.18, 380, 1, 0.8 * v, 'lowpass'); this.tone(120, 0.16, 'sine', 0.4 * v, 0.5); },
+  crack(v = 1) { this.burst(0.12, 1600, 3, 0.6 * v); this.tone(300, 0.08, 'square', 0.08 * v, 0.6); },
+  hurt() { this.tone(200, 0.3, 'sawtooth', 0.14, 0.5); this.burst(0.25, 500, 1, 0.5, 'lowpass'); },
+  rumble() { this.burst(1.8, 110, 0.7, 1.0, 'lowpass'); },
+  whoosh(v = 1) { this.burst(0.22, 900, 0.7, 0.22 * v); },
+  click() { this.tone(880, 0.05, 'square', 0.06); },
+  fanfare() { [523, 659, 784, 1047, 1319].forEach((f, i) => setTimeout(() => this.tone(f, 0.6, 'triangle', 0.2), i * 150)); },
+  death() { [392, 330, 262, 196].forEach((f, i) => setTimeout(() => this.tone(f, 0.6, 'triangle', 0.18), i * 220)); },
+};
+
+/* =====================================================================
+   CANVAS UI PANELS
+   ===================================================================== */
+class CanvasPanel {
+  constructor(w, h, pw, ph, draw) {
+    this.pw = pw; this.ph = ph;
+    this.canvas = document.createElement('canvas'); this.canvas.width = pw; this.canvas.height = ph;
+    this.ctx = this.canvas.getContext('2d');
+    this.tex = new THREE.CanvasTexture(this.canvas); this.tex.colorSpace = THREE.SRGBColorSpace; this.tex.anisotropy = 4;
+    this.mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: this.tex, transparent: true, toneMapped: false }));
+    this.mesh.userData.panel = this;
+    this.buttons = []; this.hover = null; this.draw = draw || (() => { }); this.onClick = () => { };
+  }
+  redraw() { this.buttons.length = 0; this.ctx.clearRect(0, 0, this.pw, this.ph); this.draw(this.ctx, this.pw, this.ph, this); this.tex.needsUpdate = true; }
+  hit(uv) {
+    const x = uv.x * this.pw, y = (1 - uv.y) * this.ph;
+    for (let i = this.buttons.length - 1; i >= 0; i--) { const b = this.buttons[i]; if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) return b.id; }
+    return null;
+  }
+  setHover(id) { if (id !== this.hover) { this.hover = id; this.redraw(); } }
+  btn(id, x, y, w, h, label, o = {}) {
+    this.buttons.push({ id, x, y, w, h });
+    const c = this.ctx, hov = this.hover === id;
+    c.fillStyle = hov ? (o.hfill || '#80602c') : (o.fill || '#3b2a17');
+    c.strokeStyle = o.stroke || '#c9a45c'; c.lineWidth = o.lw || 3;
+    c.beginPath(); c.roundRect(x, y, w, h, o.r ?? 10); c.fill(); c.stroke();
+    if (label) {
+      c.fillStyle = o.color || '#f3e6c8'; c.font = o.font || 'bold 32px Georgia, serif';
+      c.textAlign = o.align || 'center'; c.textBaseline = 'middle';
+      c.fillText(label, o.align === 'left' ? x + 14 : x + w / 2, y + h / 2 + 1);
+    }
+  }
+}
+function text(c, s, x, y, font, color, align = 'left') {
+  c.font = font; c.fillStyle = color; c.textAlign = align; c.textBaseline = 'middle'; c.fillText(s, x, y);
+}
+
+/* =====================================================================
+   GAME STATE
+   ===================================================================== */
+const game = {
+  mode: 'title', time: 0, seed: 0, level: 1, dungeon: null, hp: 100, dead: false, deadT: 0,
+  lastDmg: -99, victory: false, slot: 0, portalCd: 2, turnLatch: false, pendingTeleport: null,
+  allDeadT: 0, reward: null, rewardWeapon: null, sub: 'dungeon', score: {},
+};
+const modeKey = () => game.mode === 'dungeon' ? 'd' + game.seed : game.mode;
+let myWeapon = null;
+
+/* =====================================================================
+   HANDS / INPUT
+   ===================================================================== */
+function makeHand(side) {
+  return {
+    side, s: side === 'right' ? 1 : -1, active: false, gamepad: null,
+    pos: V3(), quat: new THREE.Quaternion(), prevPos: V3(), vel: V3(),
+    squeeze: 0, trigger: 0, gripDown: false, gripPressed: false, gripReleased: false,
+    trigDown: false, trigPressed: false, trigConsumed: false,
+    btnB: false, btnBPressed: false, btnA: false, btnAPressed: false, stick: [0, 0],
+    holding: null, rayO: V3(), rayD: V3(0, 0, -1), noRay: false, laser: null, dot: null,
+  };
+}
+const hands = { left: makeHand('left'), right: makeHand('right') };
+const HAND_LIST = [hands.left, hands.right];
+
+const xrCtrls = [0, 1].map(i => {
+  const ray = renderer.xr.getController(i), grip = renderer.xr.getControllerGrip(i);
+  rig.add(ray); rig.add(grip);
+  const c = { ray, grip, source: null };
+  ray.addEventListener('connected', e => { c.source = e.data; });
+  ray.addEventListener('disconnected', () => { c.source = null; });
+  return c;
+});
+
+function setButtons(h, sq, tr, b, a, sx, sy) {
+  h.squeeze = sq; h.trigger = tr;
+  const gd = h.gripDown ? sq > 0.35 : sq > 0.65;
+  h.gripPressed = gd && !h.gripDown; h.gripReleased = !gd && h.gripDown; h.gripDown = gd;
+  const td = h.trigDown ? tr > 0.35 : tr > 0.7;
+  h.trigPressed = td && !h.trigDown; h.trigDown = td;
+  h.btnBPressed = b && !h.btnB; h.btnB = b;
+  h.btnAPressed = a && !h.btnA; h.btnA = a;
+  h.stick[0] = sx; h.stick[1] = sy;
+}
+
+function updateInput(dt) {
+  if (renderer.xr.isPresenting) {
+    for (const h of HAND_LIST) { h.active = false; h.noRay = false; }
+    for (const c of xrCtrls) {
+      const src = c.source; if (!src || !src.gamepad) continue;
+      const h = hands[src.handedness]; if (!h) continue;
+      h.active = true; h.gamepad = src.gamepad;
+      c.grip.getWorldPosition(h.pos); c.grip.getWorldQuaternion(h.quat);
+      c.ray.getWorldPosition(h.rayO); h.rayD.set(0, 0, -1).applyQuaternion(c.ray.getWorldQuaternion(_q1));
+      const bt = src.gamepad.buttons, ax = src.gamepad.axes;
+      setButtons(h, bt[1]?.value || 0, bt[0]?.value || 0, !!bt[5]?.pressed, !!bt[4]?.pressed, ax[2] || 0, ax[3] || 0);
+    }
+  } else for (const h of HAND_LIST) h.active = false;
+  for (const h of HAND_LIST) {
+    h.vel.subVectors(h.pos, h.prevPos).divideScalar(Math.max(dt, 1e-3));
+    if (h.vel.lengthSq() > 400) h.vel.setLength(20);
+    h.prevPos.copy(h.pos);
+  }
+}
+function pulse(h, amp, ms) {
+  try { h.gamepad?.hapticActuators?.[0]?.pulse(amp, ms); } catch (e) { }
+}
+
+/* =====================================================================
+   KNIGHT PLAYER MODEL (reflective silver)
+   ===================================================================== */
+const KG = {
+  limb: new THREE.CylinderGeometry(0.85, 1, 1, 12).translate(0, 0.5, 0),
+  sphere: new THREE.SphereGeometry(1, 16, 12),
+  box: new THREE.BoxGeometry(1, 1, 1),
+  torso: new THREE.CylinderGeometry(0.2, 0.15, 0.5, 18),
+  fauld: new THREE.CylinderGeometry(0.165, 0.21, 0.18, 18, 1, true),
+  gorget: new THREE.CylinderGeometry(0.085, 0.12, 0.09, 16),
+  belt: new THREE.CylinderGeometry(0.158, 0.158, 0.05, 18),
+  helm: new THREE.CylinderGeometry(0.125, 0.118, 0.24, 20),
+  dome: new THREE.SphereGeometry(0.125, 20, 10, 0, Math.PI * 2, 0, Math.PI / 2),
+  cuff: new THREE.CylinderGeometry(0.036, 0.047, 0.085, 12),
+  seg: new THREE.BoxGeometry(1, 1, 1),
+};
+function makeGauntlet(side) {
+  const s = side === 'right' ? 1 : -1, ws = CONFIG.wristSide, g = new THREE.Group();
+  const part = (parent, mat, x, y, z, sx, sy, sz, geo = KG.box) => {
+    const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.scale.set(sx, sy, sz); parent.add(m); return m;
+  };
+  part(g, MAT.silver, s * 0.045, 0.045 * ws, 0, 0.026, 0.085, 0.092);       // back of hand
+  part(g, MAT.silver, s * 0.04, 0.0, 0, 0.03, 0.022, 0.094);               // knuckle ridge
+  const cuff = new THREE.Mesh(KG.cuff, MAT.silver); cuff.position.set(s * 0.028, 0.115 * ws, 0); if (ws < 0) cuff.rotation.z = Math.PI; g.add(cuff);
+  const joints = [];
+  const lens = [0.034, 0.028, 0.022];
+  for (let i = 0; i < 4; i++) {
+    let parent = g, y = 0;
+    const z = -0.033 + i * 0.022;
+    for (let k = 0; k < 3; k++) {
+      const j = new THREE.Group();
+      if (k === 0) j.position.set(s * 0.03, 0, z); else j.position.set(0, -lens[k - 1], 0);
+      parent.add(j);
+      part(j, k === 2 ? MAT.chain : MAT.silver, 0, -lens[k] / 2, 0, 0.019, lens[k], 0.019, KG.seg);
+      joints.push({ j, max: [1.35, 1.45, 1.2][k] });
+      parent = j;
+    }
+  }
+  // thumb
+  const t0 = new THREE.Group(); t0.position.set(s * 0.032, 0.03 * ws, -0.048); t0.rotation.x = 0.5; g.add(t0);
+  part(t0, MAT.silver, 0, -0.016, 0, 0.02, 0.032, 0.02);
+  const t1 = new THREE.Group(); t1.position.set(0, -0.032, 0); t0.add(t1);
+  part(t1, MAT.silver, 0, -0.012, 0, 0.018, 0.024, 0.018);
+  joints.push({ j: t0, max: 1.1 }, { j: t1, max: 1.2 });
+  g.userData.setCurl = c => { for (const { j, max } of joints) j.rotation.z = -s * c * max; };
+  g.userData.setCurl(0.15);
+  return g;
+}
+function nameSprite(name) {
+  const c = document.createElement('canvas'); c.width = 512; c.height = 128;
+  const g = c.getContext('2d');
+  g.fillStyle = 'rgba(10,8,6,0.65)'; g.beginPath(); g.roundRect(8, 20, 496, 88, 30); g.fill();
+  g.strokeStyle = '#c9a45c'; g.lineWidth = 4; g.stroke();
+  text(g, name, 256, 66, 'bold 54px Georgia, serif', '#f6ecd2', 'center');
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: t, depthTest: true, toneMapped: false }));
+  sp.scale.set(0.5, 0.125, 1); return sp;
+}
+function makeKnight(isLocal) {
+  const g = new THREE.Group(); scene.add(g);
+  const S = MAT.silver;
+  const mesh = (geo, mat = S) => { const m = new THREE.Mesh(geo, mat); g.add(m); return m; };
+  const k = { group: g, isLocal, yaw: null, name: '' };
+  k.torso = new THREE.Group(); g.add(k.torso);
+  const add = (geo, mat, x, y, z, sx = 1, sy = 1, sz = 1) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.scale.set(sx, sy, sz); k.torso.add(m); return m; };
+  add(KG.torso, S, 0, -0.3, 0, 1, 1, 0.72);
+  add(KG.box, S, 0, -0.29, -0.138, 0.02, 0.42, 0.03);
+  add(KG.gorget, S, 0, -0.02, 0);
+  add(KG.belt, MAT.leather, 0, -0.56, 0, 1, 1, 0.75);
+  add(KG.box, MAT.gold, 0, -0.56, -0.12, 0.05, 0.04, 0.02);
+  add(KG.fauld, S, 0, -0.66, 0, 1, 1, 0.78);
+  k.paulL = mesh(KG.sphere); k.paulL.scale.set(0.11, 0.085, 0.11);
+  k.paulR = mesh(KG.sphere); k.paulR.scale.set(0.11, 0.085, 0.11);
+  k.upL = mesh(KG.limb); k.foL = mesh(KG.limb); k.upR = mesh(KG.limb); k.foR = mesh(KG.limb);
+  k.elL = mesh(KG.sphere); k.elR = mesh(KG.sphere); k.elL.scale.setScalar(0.055); k.elR.scale.setScalar(0.055);
+  k.thL = mesh(KG.limb); k.shL = mesh(KG.limb); k.thR = mesh(KG.limb); k.shR = mesh(KG.limb);
+  k.knL = mesh(KG.sphere); k.knR = mesh(KG.sphere); k.knL.scale.setScalar(0.068); k.knR.scale.setScalar(0.068);
+  k.ftL = mesh(KG.box); k.ftR = mesh(KG.box); k.ftL.scale.set(0.11, 0.07, 0.27); k.ftR.scale.set(0.11, 0.07, 0.27);
+  k.handL = makeGauntlet('left'); k.handR = makeGauntlet('right'); g.add(k.handL); g.add(k.handR);
+  if (!isLocal) {
+    const helm = new THREE.Group(); g.add(helm);
+    const hp = (geo, mat, x, y, z, sx = 1, sy = 1, sz = 1) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.scale.set(sx, sy, sz); helm.add(m); return m; };
+    hp(KG.helm, S, 0, 0, 0);
+    hp(KG.dome, S, 0, 0.12, 0);
+    hp(KG.box, MAT.visor, 0, 0.02, -0.112, 0.18, 0.017, 0.03);
+    hp(KG.box, S, 0, -0.01, -0.123, 0.018, 0.2, 0.02);
+    for (let i = 0; i < 3; i++) hp(KG.box, MAT.visor, 0.06, -0.06 - i * 0.02, -0.105, 0.03, 0.006, 0.02);
+    hp(KG.box, S, 0, 0.2, 0, 0.012, 0.06, 0.2);
+    k.helm = helm;
+    k.tag = null;
+  }
+  return k;
+}
+const _ik1 = V3(), _ik2 = V3();
+function solveIK(a, t, l1, l2, hint, out) {
+  const d = _ik1.subVectors(t, a); let dist = d.length();
+  dist = clamp(dist, Math.abs(l1 - l2) + 0.01, (l1 + l2) * 0.999);
+  d.normalize();
+  const cosA = clamp((l1 * l1 + dist * dist - l2 * l2) / (2 * l1 * dist), -1, 1), sinA = Math.sqrt(1 - cosA * cosA);
+  const pole = _ik2.copy(hint).addScaledVector(d, -hint.dot(d));
+  if (pole.lengthSq() < 1e-6) pole.set(0, -1, 0).addScaledVector(d, d.y);
+  pole.normalize();
+  return out.copy(a).addScaledVector(d, l1 * cosA).addScaledVector(pole, l1 * sinA);
+}
+function placeLimb(m, a, b, r) {
+  const d = _v6.subVectors(b, a), len = Math.max(d.length(), 1e-4);
+  m.position.copy(a); m.quaternion.setFromUnitVectors(UP, d.divideScalar(len)); m.scale.set(r, len, r);
+}
+const _kp = { N: V3(), C: V3(), S: V3(), W: V3(), E: V3(), H: V3(), HJ: V3(), F: V3(), K: V3(), f: V3(), rt: V3(), hint: V3(), tmp: V3() };
+function updateKnight(k, pose, dt) {
+  const hp = pose.head.p, hq = pose.head.q, P = _kp;
+  const f = P.f.set(0, 0, -1).applyQuaternion(hq); f.y = 0;
+  if (f.lengthSq() < 1e-4) f.set(0, 0, -1);
+  f.normalize();
+  const target = Math.atan2(-f.x, -f.z);
+  if (k.yaw === null) k.yaw = target;
+  let dy = Math.atan2(Math.sin(target - k.yaw), Math.cos(target - k.yaw));
+  if (Math.abs(dy) > 0.8) { k.yaw += dy - Math.sign(dy) * 0.8; dy = Math.sign(dy) * 0.8; }
+  k.yaw += dy * lerpK(4, dt);
+  const fwd = f.set(-Math.sin(k.yaw), 0, -Math.cos(k.yaw)), rt = P.rt.set(Math.cos(k.yaw), 0, -Math.sin(k.yaw));
+  const N = P.N.copy(hp).add(_v1.set(0, -0.2, 0)).addScaledVector(fwd, k.isLocal ? -0.13 : -0.06);
+  k.torso.position.copy(N); k.torso.rotation.set(0, k.yaw, 0);
+  const C = P.C.copy(N).add(_v1.set(0, -0.12, 0));
+  // arms
+  for (const side of ['left', 'right']) {
+    const s = side === 'right' ? 1 : -1, h = pose[side];
+    const S = P.S.copy(C).addScaledVector(rt, 0.2 * s).add(_v1.set(0, 0.03, 0));
+    const paul = s > 0 ? k.paulR : k.paulL; paul.position.copy(S); paul.rotation.y = k.yaw;
+    const gaunt = s > 0 ? k.handR : k.handL;
+    gaunt.visible = h.vis !== false;
+    gaunt.position.copy(h.p); gaunt.quaternion.copy(h.q); gaunt.userData.setCurl(h.curl);
+    const W = P.W.set(s * 0.025, 0.105 * CONFIG.wristSide, 0).applyQuaternion(h.q).add(h.p);
+    const hint = P.hint.copy(rt).multiplyScalar(0.6 * s).add(_v1.set(0, -1, 0)).addScaledVector(fwd, -0.4);
+    const E = solveIK(S, W, 0.31, 0.3, hint, P.E);
+    placeLimb(s > 0 ? k.upR : k.upL, S, E, 0.056);
+    placeLimb(s > 0 ? k.foR : k.foL, E, W, 0.046);
+    (s > 0 ? k.elR : k.elL).position.copy(E);
+  }
+  // legs
+  const H = P.H.copy(N).add(_v1.set(0, -0.62, 0)); H.y = Math.max(H.y, 0.45);
+  for (const s of [-1, 1]) {
+    const HJ = P.HJ.copy(H).addScaledVector(rt, 0.1 * s);
+    const F = P.F.set(HJ.x, 0.07, HJ.z).addScaledVector(fwd, 0.04);
+    const L = HJ.y - 0.07, seg = Math.max(0.43, L / 2 * 1.002);
+    const Kn = solveIK(HJ, F, seg, seg, P.hint.copy(fwd).add(_v1.set(0, 0.1, 0)), P.K);
+    placeLimb(s > 0 ? k.thR : k.thL, HJ, Kn, 0.076);
+    placeLimb(s > 0 ? k.shR : k.shL, Kn, F, 0.062);
+    (s > 0 ? k.knR : k.knL).position.copy(Kn);
+    const ft = s > 0 ? k.ftR : k.ftL; ft.position.copy(F).addScaledVector(fwd, 0.06); ft.position.y = 0.035; ft.rotation.set(0, k.yaw, 0);
+  }
+  if (k.helm) {
+    k.helm.position.copy(_v1.set(0, 0.01, 0.05).applyQuaternion(hq).add(hp));
+    k.helm.quaternion.copy(hq);
+  }
+  if (k.tag) k.tag.position.copy(hp).add(_v1.set(0, 0.36, 0));
+}
+function setKnightName(k, name) {
+  if (k.isLocal || k.name === name) return;
+  k.name = name;
+  if (k.tag) { k.group.remove(k.tag); k.tag.material.map.dispose(); }
+  k.tag = nameSprite(name); k.group.add(k.tag);
+}
+function disposeKnight(k) { scene.remove(k.group); }
+
+const localKnight = makeKnight(true);
+const localPose = {
+  head: { p: V3(), q: new THREE.Quaternion() },
+  left: { p: V3(), q: new THREE.Quaternion(), curl: 0.15, vis: true },
+  right: { p: V3(), q: new THREE.Quaternion(), curl: 0.15, vis: true },
+};
+
+/* =====================================================================
+   FX: lasers, sparks, toast, HUD, damage flash
+   ===================================================================== */
+for (const h of HAND_LIST) {
+  const geo = new THREE.BoxGeometry(0.004, 0.004, 1).translate(0, 0, -0.5);
+  h.laser = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: 0xffe2a0, transparent: true, opacity: 0.7, toneMapped: false }));
+  h.dot = new THREE.Mesh(new THREE.SphereGeometry(0.012, 10, 8), new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }));
+  h.laser.visible = h.dot.visible = false; scene.add(h.laser); scene.add(h.dot);
+}
+const SPARK_N = 500;
+const sparkGeo = new THREE.BufferGeometry();
+const sparkPos = new Float32Array(SPARK_N * 3).fill(-999), sparkCol = new Float32Array(SPARK_N * 3);
+const sparkVel = new Float32Array(SPARK_N * 3), sparkLife = new Float32Array(SPARK_N);
+sparkGeo.setAttribute('position', new THREE.BufferAttribute(sparkPos, 3));
+sparkGeo.setAttribute('color', new THREE.BufferAttribute(sparkCol, 3));
+const sparkPts = new THREE.Points(sparkGeo, new THREE.PointsMaterial({ size: 0.03, vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false }));
+sparkPts.frustumCulled = false; scene.add(sparkPts);
+let sparkIdx = 0;
+function sparks(p, n, col = [1, 0.7, 0.3], speed = 3) {
+  for (let i = 0; i < n; i++) {
+    const k = sparkIdx = (sparkIdx + 1) % SPARK_N;
+    sparkPos[k * 3] = p.x; sparkPos[k * 3 + 1] = p.y; sparkPos[k * 3 + 2] = p.z;
+    const v = V3(Math.random() - 0.5, Math.random() * 0.8, Math.random() - 0.5).normalize().multiplyScalar(speed * (0.3 + Math.random()));
+    sparkVel[k * 3] = v.x; sparkVel[k * 3 + 1] = v.y; sparkVel[k * 3 + 2] = v.z;
+    sparkCol[k * 3] = col[0]; sparkCol[k * 3 + 1] = col[1]; sparkCol[k * 3 + 2] = col[2];
+    sparkLife[k] = 0.3 + Math.random() * 0.4;
+  }
+}
+function updateSparks(dt) {
+  for (let k = 0; k < SPARK_N; k++) {
+    if (sparkLife[k] <= 0) continue;
+    sparkLife[k] -= dt;
+    if (sparkLife[k] <= 0) { sparkPos[k * 3 + 1] = -999; continue; }
+    sparkVel[k * 3 + 1] -= 9.8 * dt;
+    sparkPos[k * 3] += sparkVel[k * 3] * dt; sparkPos[k * 3 + 1] += sparkVel[k * 3 + 1] * dt; sparkPos[k * 3 + 2] += sparkVel[k * 3 + 2] * dt;
+  }
+  sparkGeo.attributes.position.needsUpdate = true; sparkGeo.attributes.color.needsUpdate = true;
+}
+
+const dmgPool = [];
+for (let i = 0; i < 14; i++) {
+  const c = document.createElement('canvas'); c.width = 256; c.height = 128;
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: t, transparent: true, depthTest: false, toneMapped: false }));
+  sp.scale.set(0.4, 0.2, 1); sp.visible = false; sp.renderOrder = 997; scene.add(sp);
+  dmgPool.push({ sp, c, t, life: 0 });
+}
+let dmgIdx = 0;
+function dmgNumber(p, n, color = '#ffe066') {
+  const d = dmgPool[dmgIdx = (dmgIdx + 1) % dmgPool.length], g = d.c.getContext('2d');
+  g.clearRect(0, 0, 256, 128); g.font = 'bold 84px Georgia, serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.lineWidth = 8; g.strokeStyle = 'rgba(0,0,0,0.85)'; g.strokeText(String(n), 128, 64); g.fillStyle = color; g.fillText(String(n), 128, 64);
+  d.t.needsUpdate = true; d.sp.position.copy(p).add(_v1.set(0, 0.15, 0)); d.sp.visible = true; d.life = 1; d.sp.material.opacity = 1;
+}
+function updateDmgNumbers(dt) {
+  for (const d of dmgPool) {
+    if (d.life <= 0) continue;
+    d.life -= dt; d.sp.position.y += dt * 0.5; d.sp.material.opacity = clamp(d.life * 1.5, 0, 1);
+    if (d.life <= 0) d.sp.visible = false;
+  }
+}
+const toastP = new CanvasPanel(1.1, 0.28, 1024, 260, (c, W, H, p) => {
+  const d = p.data || {};
+  c.fillStyle = 'rgba(12,9,6,0.78)'; c.beginPath(); c.roundRect(10, 10, W - 20, H - 20, 30); c.fill();
+  c.strokeStyle = d.color || '#c9a45c'; c.lineWidth = 5; c.stroke();
+  text(c, d.title || '', W / 2, d.sub ? 95 : H / 2, 'bold 66px Georgia, serif', d.color || '#ffe7b0', 'center');
+  if (d.sub) text(c, d.sub, W / 2, 178, '40px Georgia, serif', '#efe3c8', 'center');
+});
+toastP.mesh.position.set(0, 0.12, -1.25); toastP.mesh.material.depthTest = false; toastP.mesh.renderOrder = 999;
+toastP.mesh.visible = false; camera.add(toastP.mesh);
+let toastT = 0;
+function toast(title, sub = '', color = '#ffe7b0', dur = 3) {
+  toastP.data = { title, sub, color }; toastP.redraw(); toastT = dur; toastP.mesh.visible = true;
+}
+const hudP = new CanvasPanel(0.34, 0.06, 512, 90, (c, W, H) => {
+  const D = game.dungeon;
+  c.fillStyle = 'rgba(10,8,6,0.6)'; c.beginPath(); c.roundRect(4, 4, W - 8, H - 8, 16); c.fill();
+  const f = clamp(game.hp / 100, 0, 1);
+  c.fillStyle = '#3a0c0c'; c.fillRect(20, 18, 300, 26);
+  c.fillStyle = f > 0.35 ? '#c62828' : '#ff5252'; c.fillRect(20, 18, 300 * f, 26);
+  c.strokeStyle = '#c9a45c'; c.lineWidth = 2; c.strokeRect(20, 18, 300, 26);
+  text(c, `HP ${Math.ceil(game.hp)}`, 340, 31, 'bold 26px Georgia, serif', '#f3e6c8');
+  if (D && D.sub !== 'dungeon') {
+    const sc = game.score[meId()] || { k: 0, d: 0 };
+    text(c, D.sub === 'pvp' ? `PvP Arena · Kills ${sc.k} · Deaths ${sc.d}` : 'Sandbox · practice freely', 20, 66, '22px Georgia, serif', '#d8c8a0');
+  } else if (D) {
+    const combat = D.rooms.filter(r => r.kind !== 'entrance');
+    text(c, `Dungeon ${D.level} · Chamber ${combat.filter(r => r.cleared).length}/${combat.length}`, 20, 66, '22px Georgia, serif', '#d8c8a0');
+  }
+});
+hudP.mesh.position.set(0, -0.33, -0.9); hudP.mesh.material.depthTest = false; hudP.mesh.renderOrder = 998;
+hudP.mesh.visible = false; camera.add(hudP.mesh);
+let hudLast = -1;
+const flash = new THREE.Mesh(new THREE.SphereGeometry(0.2, 16, 12), new THREE.MeshBasicMaterial({ color: 0xff0000, transparent: true, opacity: 0, side: THREE.BackSide, depthTest: false, toneMapped: false }));
+flash.renderOrder = 1000; camera.add(flash);
+
+/* =====================================================================
+   LIGHTS
+   ===================================================================== */
+const hemi = new THREE.HemisphereLight(0xffe6c0, 0x302018, 0.8); scene.add(hemi);
+const lobbyLights = [new THREE.PointLight(0xffb060, 18, 14, 1.6), new THREE.PointLight(0xffb060, 14, 14, 1.6)];
+lobbyLights[0].position.set(0, 3.3, 0); lobbyLights[1].position.set(2.5, 2.5, -2.5);
+lobbyLights.forEach(l => scene.add(l));
+const torchLights = [0, 1, 2, 3].map(() => { const l = new THREE.PointLight(0xff9a4a, 14, 12, 1.7); l.visible = false; scene.add(l); return l; });
+const moon = new THREE.DirectionalLight(0x9fb4ff, 0.6); moon.position.set(8, 20, 6); moon.visible = false; scene.add(moon);
+const lantern = new THREE.PointLight(0xffd8a0, 2.5, 7, 1.8); lantern.position.set(0, 0.3, 0); lantern.visible = false; camera.add(lantern);
+
+/* =====================================================================
+   WORLD BUILDING HELPERS
+   ===================================================================== */
+function floorPlane(G, x0, x1, z0, z1, y = 0, mat = MAT.floor, ceiling = false) {
+  const w = x1 - x0, d = z1 - z0;
+  const geo = scaleUV(new THREE.PlaneGeometry(w, d), w / 2, d / 2);
+  const m = new THREE.Mesh(geo, mat); m.rotation.x = ceiling ? Math.PI / 2 : -Math.PI / 2;
+  m.position.set((x0 + x1) / 2, y, (z0 + z1) / 2); G.add(m); return m;
+}
+function wallPlane(G, xa, za, xb, zb, h, y0 = 0) {
+  const dx = xb - xa, dz = zb - za, len = Math.hypot(dx, dz);
+  if (len < 0.01 || h < 0.01) return;
+  const geo = scaleUV(new THREE.PlaneGeometry(len, h), len / 2, h / 2);
+  const m = new THREE.Mesh(geo, MAT.wall);
+  m.position.set((xa + xb) / 2, y0 + h / 2, (za + zb) / 2); m.rotation.y = -Math.atan2(dz, dx); G.add(m);
+}
+function wallWithGap(G, x0, x1, z, h, gap) {
+  if (!gap) { wallPlane(G, x0, z, x1, z, h); return; }
+  wallPlane(G, x0, z, -1.4, z, h); wallPlane(G, 1.4, z, x1, z, h);
+  wallPlane(G, -1.4, z, 1.4, z, h - 3, 3);
+}
+const torchFlames = [];
+function makeTorch(G, x, y, z, nx, nz) {
+  const t = new THREE.Group(); t.position.set(x, y, z); t.rotation.y = Math.atan2(nx, nz); G.add(t);
+  const br = new THREE.Mesh(KG.box, MAT.iron); br.scale.set(0.08, 0.16, 0.05); t.add(br);
+  const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.016, 0.34, 8), MAT.wood);
+  stick.position.set(0, 0.08, 0.12); stick.rotation.x = 0.45; t.add(stick);
+  const fl = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.16, 8), MAT.flame); fl.position.set(0, 0.3, 0.2); t.add(fl);
+  const core = new THREE.Mesh(new THREE.SphereGeometry(0.025, 8, 6), MAT.flameCore); core.position.set(0, 0.26, 0.2); t.add(core);
+  const rec = { fl, pos: V3(x + nx * 0.2, y + 0.3, z + nz * 0.2), phase: Math.random() * 10 };
+  torchFlames.push(rec); return rec;
+}
+function flickerTorches(t) {
+  for (const f of torchFlames) {
+    const s = 1 + 0.18 * Math.sin(t * 13 + f.phase) + 0.1 * Math.sin(t * 29 + f.phase * 2);
+    f.fl.scale.set(s, s * (1 + 0.15 * Math.sin(t * 17 + f.phase)), s);
+  }
+}
+
+/* =====================================================================
+   LOBBY (spawn chamber): armory menu on right wall, book of fellowship
+   ===================================================================== */
+const lobby = { group: new THREE.Group(), area: null };
+scene.add(lobby.group);
+let menuP, bookP, signP, portalDisc, bookMesh, bookCoverL, bookCoverR;
+const bookState = { open: false, focus: 'name', name: save.name, code: '', openT: 0, sel: 'dungeon' };
+function buildLobby() {
+  const G = lobby.group;
+  floorPlane(G, -4, 4, -4, 4);
+  floorPlane(G, -4, 4, -4, 4, 4, MAT.ceil, true);
+  wallPlane(G, -4, -4, 4, -4, 4); wallPlane(G, 4, -4, 4, 4, 4); wallPlane(G, 4, 4, -4, 4, 4); wallPlane(G, -4, 4, -4, -4, 4);
+  for (const z of [-2.6, 0, 2.6]) { const b = new THREE.Mesh(KG.box, MAT.wood); b.scale.set(8, 0.22, 0.25); b.position.set(0, 3.85, z); G.add(b); }
+  makeTorch(G, -3.95, 2.0, -2.2, 1, 0); makeTorch(G, -3.95, 2.0, 2.2, 1, 0);
+  makeTorch(G, -1.9, 2.0, -3.95, 0, 1); makeTorch(G, 1.9, 2.0, -3.95, 0, 1);
+  makeTorch(G, 0, 2.0, 3.95, 0, -1);
+  // banners on left wall
+  for (const z of [-1, 1]) {
+    const b = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 1.8), MAT.banner); b.position.set(-3.97, 2.3, z); b.rotation.y = Math.PI / 2; G.add(b);
+    const em = new THREE.Mesh(new THREE.CircleGeometry(0.22, 24), MAT.gold); em.position.set(-3.96, 2.5, z); em.rotation.y = Math.PI / 2; G.add(em);
+    const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 1, 8), MAT.iron); rod.rotation.x = Math.PI / 2; rod.position.set(-3.93, 3.2, z); G.add(rod);
+  }
+  // table + book
+  const table = new THREE.Group(); table.position.set(-1.0, 0, -1.3); G.add(table);
+  const top = new THREE.Mesh(KG.box, MAT.wood); top.scale.set(1.0, 0.06, 0.65); top.position.y = 0.86; table.add(top);
+  for (const [x, z] of [[-0.42, -0.25], [0.42, -0.25], [-0.42, 0.25], [0.42, 0.25]]) {
+    const l = new THREE.Mesh(KG.box, MAT.wood); l.scale.set(0.07, 0.84, 0.07); l.position.set(x, 0.42, z); table.add(l);
+  }
+  bookMesh = new THREE.Group(); bookMesh.position.set(-1.0, 0.895, -1.25); G.add(bookMesh);
+  const pages = new THREE.Mesh(KG.box, MAT.parchment); pages.scale.set(0.46, 0.035, 0.32); pages.position.y = 0.02; bookMesh.add(pages);
+  bookCoverL = new THREE.Group(); bookCoverL.position.set(0, 0.04, 0); bookMesh.add(bookCoverL);
+  const cl = new THREE.Mesh(KG.box, MAT.bookCover); cl.scale.set(0.24, 0.012, 0.34); cl.position.x = -0.12; bookCoverL.add(cl);
+  bookCoverR = new THREE.Group(); bookCoverR.position.set(0, 0.04, 0); bookMesh.add(bookCoverR);
+  const cr = new THREE.Mesh(KG.box, MAT.bookCover); cr.scale.set(0.24, 0.012, 0.34); cr.position.x = 0.12; bookCoverR.add(cr);
+  const clasp = new THREE.Mesh(KG.box, MAT.gold); clasp.scale.set(0.06, 0.014, 0.06); clasp.position.set(0.18, 0.006, 0); bookCoverR.add(clasp);
+  const bookHit = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.3, 0.45), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }));
+  bookHit.position.set(-1.0, 1.0, -1.25); bookHit.userData.onClick = () => openBook(); G.add(bookHit);
+  lobby.bookHit = bookHit;
+  // portal on front wall
+  const arch = new THREE.Mesh(new THREE.TorusGeometry(0.95, 0.14, 10, 32, Math.PI), MAT.iron);
+  arch.position.set(0, 1.6, -3.9); G.add(arch);
+  for (const x of [-0.95, 0.95]) { const p = new THREE.Mesh(KG.box, MAT.iron); p.scale.set(0.28, 1.6, 0.28); p.position.set(x, 0.8, -3.9); G.add(p); }
+  const swirl = makeCanvasTexture(256, (g, S) => {
+    const gr = g.createRadialGradient(S / 2, S / 2, 4, S / 2, S / 2, S / 2);
+    gr.addColorStop(0, '#e9d8ff'); gr.addColorStop(0.4, '#6a3cc8'); gr.addColorStop(1, '#12052a');
+    g.fillStyle = gr; g.fillRect(0, 0, S, S);
+    g.strokeStyle = 'rgba(220,200,255,0.5)'; g.lineWidth = 4;
+    for (let i = 0; i < 5; i++) { g.beginPath(); for (let a = 0; a < 12; a += 0.1) { const r = a * 9; g.lineTo(S / 2 + Math.cos(a + i * 1.256) * r, S / 2 + Math.sin(a + i * 1.256) * r); } g.stroke(); }
+  });
+  swirl.center.set(0.5, 0.5);
+  portalDisc = new THREE.Mesh(new THREE.PlaneGeometry(1.8, 2.5), new THREE.MeshBasicMaterial({ map: swirl, transparent: true, opacity: 0.92, toneMapped: false }));
+  portalDisc.position.set(0, 1.25, -3.92); G.add(portalDisc);
+  signP = new CanvasPanel(1.6, 0.4, 800, 200, (c, W, H) => {
+    c.fillStyle = '#2a1d10'; c.beginPath(); c.roundRect(6, 6, W - 12, H - 12, 18); c.fill();
+    c.strokeStyle = '#c9a45c'; c.lineWidth = 6; c.stroke();
+    const sel = bookState.sel;
+    text(c, sel === 'sandbox' ? 'SANDBOX' : sel === 'pvp' ? 'PvP ARENA' : `DUNGEON ${save.cleared + 1}`, W / 2, 78, 'bold 72px Georgia, serif', '#ffe2a0', 'center');
+    text(c, 'Walk through the portal · change mode in the book', W / 2, 150, '30px Georgia, serif', '#e8dcc0', 'center');
+  });
+  signP.mesh.position.set(0, 3.1, -3.95); signP.redraw(); G.add(signP.mesh);
+  // ARMORY menu on right wall
+  menuP = new CanvasPanel(3.4, 2.55, 2048, 1536, drawMenu);
+  menuP.mesh.position.set(3.94, 1.78, 0); menuP.mesh.rotation.y = -Math.PI / 2;
+  menuP.onClick = (id, h) => { if (id.startsWith('w:')) equip(id.slice(2), h); };
+  menuP.redraw(); G.add(menuP.mesh);
+  const frame = new THREE.Mesh(KG.box, MAT.wood); frame.scale.set(0.06, 2.7, 3.55); frame.position.set(4.0, 1.78, 0); G.add(frame);
+  // book UI panel (floats in front of you when opened)
+  bookP = new CanvasPanel(1.2, 0.75, 1600, 1000, drawBook);
+  bookP.onClick = bookClick; bookP.mesh.visible = false; G.add(bookP.mesh);
+  lobby.area = { rects: [{ x0: -3.8, x1: 3.8, z0: -3.8, z1: 3.8, gate: -1 }], doors: [], obstacles: [{ x: -1.0, z: -1.3, r: 0.55 }] };
+}
+function drawMenu(c, W, H, p) {
+  const g = c.createLinearGradient(0, 0, 0, H); g.addColorStop(0, '#2b1d10'); g.addColorStop(1, '#150e07');
+  c.fillStyle = g; c.fillRect(0, 0, W, H);
+  c.strokeStyle = '#c9a45c'; c.lineWidth = 10; c.strokeRect(10, 10, W - 20, H - 20);
+  text(c, 'ARMORY', W / 2, 66, 'bold 76px Georgia, serif', '#ffe2a0', 'center');
+  text(c, `Dungeons conquered: ${save.cleared}   ·   Weapons: ${save.unlocked.length + 1}/141   ·   Point and pull the trigger to equip`, W / 2, 128, '30px Georgia, serif', '#d8c8a0', 'center');
+  const eq = save.equipped;
+  p.btn('w:basic', W / 2 - 300, 156, 600, 50, `Starter — Basic Sword${eq === 'basic' ? '  ✓' : ''}`,
+    { font: 'bold 28px Georgia, serif', fill: eq === 'basic' ? '#6b5220' : '#3b2a17' });
+  const colW = (W - 80) / 4, y0 = 228, rowH = 34;
+  RARITIES.forEach((r, ci) => {
+    const x = 40 + ci * colW, list = WEAPONS_OF(r.key), have = list.filter(w => isUnlocked(w.id)).length;
+    c.fillStyle = r.color; c.globalAlpha = 0.22; c.fillRect(x + 6, y0, colW - 12, 56); c.globalAlpha = 1;
+    c.strokeStyle = r.color; c.lineWidth = 3; c.strokeRect(x + 6, y0, colW - 12, 56);
+    text(c, `${r.label}  ${have}/35`, x + colW / 2, y0 + 29, 'bold 34px Georgia, serif', r.color, 'center');
+    list.forEach((w, i) => {
+      const y = y0 + 66 + i * rowH;
+      if (isUnlocked(w.id)) {
+        p.btn('w:' + w.id, x + 10, y, colW - 20, rowH - 4, `${w.name}${eq === w.id ? '  ✓' : ''}`,
+          { font: 'bold 23px Georgia, serif', align: 'left', r: 6, lw: 2, stroke: r.color, fill: eq === w.id ? '#6b5220' : '#2e2112', color: '#fff3d6' });
+        text(c, w.type, x + colW - 22, y + rowH / 2 - 1, 'italic 18px Georgia, serif', '#bba878', 'right');
+      } else {
+        c.globalAlpha = 0.38;
+        text(c, `🔒 ${w.name}`, x + 22, y + rowH / 2 - 1, '22px Georgia, serif', '#9a8e78');
+        c.globalAlpha = 1;
+      }
+    });
+  });
+}
+
+/* ---------- Book of Fellowship (name + join codes) ---------- */
+const KEY_ROWS = ['1234567890', 'QWERTYUIOP', 'ASDFGHJKL', 'ZXCVBNM'];
+function drawBook(c, W, H, p) {
+  c.fillStyle = '#5a1e12'; c.beginPath(); c.roundRect(0, 0, W, H, 28); c.fill();
+  for (const x0 of [24, W / 2 + 6]) {
+    const g = c.createLinearGradient(x0, 0, x0 + W / 2 - 30, 0);
+    g.addColorStop(0, '#efe2bf'); g.addColorStop(1, '#e2d1a6');
+    c.fillStyle = g; c.fillRect(x0, 24, W / 2 - 30, H - 48);
+  }
+  c.fillStyle = 'rgba(0,0,0,0.25)'; c.fillRect(W / 2 - 8, 24, 16, H - 48);
+  const ink = '#2b1a0c', red = '#7a1416';
+  // LEFT PAGE — name
+  text(c, 'Thy Knight\'s Name', 400, 80, 'bold 50px Georgia, serif', red, 'center');
+  const nf = bookState.focus === 'name';
+  p.btn('f:name', 90, 130, 620, 84, '', { fill: nf ? '#fff8e4' : '#f3e8cc', stroke: nf ? red : '#8a6a3a', lw: nf ? 5 : 3 });
+  text(c, bookState.name + (nf && Math.floor(game.time * 2) % 2 ? '|' : ''), 110, 173, 'bold 46px Georgia, serif', ink);
+  text(c, `${bookState.name.length}/12 letters`, 700, 238, '24px Georgia, serif', '#6a5030', 'right');
+  const kw = 62, kh = 66, gap = 8;
+  KEY_ROWS.forEach((row, ri) => {
+    const rowW = row.length * (kw + gap) - gap, x0 = 400 - rowW / 2, y = 280 + ri * (kh + gap);
+    [...row].forEach((ch, i) => p.btn('k:' + ch, x0 + i * (kw + gap), y, kw, kh, ch, { font: 'bold 32px Georgia, serif' }));
+  });
+  const y5 = 280 + 4 * (kh + gap);
+  p.btn('k:DEL', 70, y5, 200, kh, '⌫ Delete', { font: 'bold 28px Georgia, serif' });
+  p.btn('k:SPC', 280, y5, 240, kh, 'Space', { font: 'bold 28px Georgia, serif' });
+  p.btn('k:CLR', 530, y5, 200, kh, 'Clear', { font: 'bold 28px Georgia, serif' });
+  p.btn('saveName', 200, y5 + 90, 400, 74, 'Seal Name', { fill: '#7a1416', hfill: '#a3282a', font: 'bold 36px Georgia, serif' });
+  text(c, 'Tap a box, then type on the keys', 400, H - 60, 'italic 24px Georgia, serif', '#6a5030', 'center');
+  // RIGHT PAGE — fellowship
+  const X = W / 2 + 40, RW = W / 2 - 90;
+  text(c, 'Fellowship', X + RW / 2, 80, 'bold 50px Georgia, serif', red, 'center');
+  text(c, Net.status, X + RW / 2, 136, 'italic 28px Georgia, serif', ink, 'center');
+  if (!Net.connected) {
+    p.btn('host', X, 170, RW, 76, 'Host a Game (get a code)', { font: 'bold 32px Georgia, serif' });
+    text(c, '— or join a friend —', X + RW / 2, 280, 'italic 26px Georgia, serif', '#6a5030', 'center');
+    const cf = bookState.focus === 'code';
+    p.btn('f:code', X, 310, RW - 200, 80, '', { fill: cf ? '#fff8e4' : '#f3e8cc', stroke: cf ? red : '#8a6a3a', lw: cf ? 5 : 3 });
+    text(c, (bookState.code || (cf ? '' : 'Enter code')) + (cf && Math.floor(game.time * 2) % 2 ? '|' : ''), X + 20, 351,
+      bookState.code ? 'bold 50px Georgia, serif' : 'italic 34px Georgia, serif', bookState.code ? ink : '#8a7550');
+    p.btn('join', X + RW - 185, 310, 185, 80, 'Join', { font: 'bold 34px Georgia, serif' });
+  } else {
+    if (Net.isHost) {
+      text(c, 'Share this code:', X + RW / 2, 200, '30px Georgia, serif', ink, 'center');
+      text(c, Net.code, X + RW / 2, 270, 'bold 96px Georgia, serif', red, 'center');
+    } else text(c, `Joined game ${Net.code}`, X + RW / 2, 230, 'bold 40px Georgia, serif', red, 'center');
+    p.btn('leave', X + RW / 2 - 150, 320, 300, 66, 'Leave Party', { font: 'bold 30px Georgia, serif' });
+  }
+  text(c, 'Party', X, 440, 'bold 34px Georgia, serif', ink);
+  const names = [save.name + ' (you)', ...[...remotes.values()].map(r => r.name || '…')];
+  names.slice(0, 3).forEach((n, i) => text(c, '⚔ ' + n, X + 20, 485 + i * 38, '28px Georgia, serif', ink));
+  if (names.length > 3) text(c, `+${names.length - 3} more`, X + 20, 485 + 3 * 38, 'italic 24px Georgia, serif', '#6a5030');
+  const canStart = !Net.connected || Net.isHost;
+  text(c, canStart ? 'Game Mode' : 'Game Mode (host chooses)', X, 636, 'bold 32px Georgia, serif', ink);
+  const MODES = [['dungeon', 'Dungeon'], ['sandbox', 'Sandbox'], ['pvp', 'PvP']], bw = (RW - 20) / 3;
+  MODES.forEach(([k, l], i) => p.btn('m:' + k, X + i * (bw + 10), 664, bw, 72, l,
+    { fill: bookState.sel === k ? '#7a1416' : '#3b2a17', hfill: bookState.sel === k ? '#a3282a' : '#80602c', font: 'bold 32px Georgia, serif' }));
+  const sel = bookState.sel;
+  const label = sel === 'sandbox' ? 'Enter Sandbox' : sel === 'pvp' ? 'Enter PvP Arena' : `Enter Dungeon ${save.cleared + 1}`;
+  p.btn('enter', X, 760, RW, 80, canStart ? label : 'Waiting for host…',
+    { fill: canStart ? '#7a1416' : '#5a4a3a', hfill: canStart ? '#a3282a' : '#5a4a3a', font: 'bold 36px Georgia, serif' });
+  p.btn('close', X + RW / 2 - 120, 860, 240, 64, 'Close Book', { font: 'bold 28px Georgia, serif' });
+}
+function bookKey(k) {
+  const f = bookState.focus;
+  if (f === 'name') {
+    if (k === 'DEL') bookState.name = bookState.name.slice(0, -1);
+    else if (k === 'CLR') bookState.name = '';
+    else if (k === 'SPC') { if (bookState.name.length < 12 && bookState.name.length) bookState.name += ' '; }
+    else if (/^[A-Z0-9]$/.test(k) && bookState.name.length < 12) {
+      bookState.name += (bookState.name.length === 0 || bookState.name.endsWith(' ')) ? k : k.toLowerCase();
+    }
+  } else {
+    if (k === 'DEL') bookState.code = bookState.code.slice(0, -1);
+    else if (k === 'CLR') bookState.code = '';
+    else if (/^[A-Z0-9]$/.test(k) && bookState.code.length < 5) bookState.code += k;
+  }
+  bookP.redraw();
+}
+function bookClick(id) {
+  if (id.startsWith('k:')) return bookKey(id.slice(2));
+  if (id === 'f:name' || id === 'f:code') { bookState.focus = id.slice(2); return bookP.redraw(); }
+  if (id === 'saveName') {
+    save.name = bookState.name.trim().slice(0, 12) || 'Knight'; bookState.name = save.name; persist();
+    toast('Name sealed', save.name); bookP.redraw();
+  }
+  if (id.startsWith('m:')) {
+    if (Net.connected && !Net.isHost) toast('The host picks the mode');
+    else { bookState.sel = id.slice(2); signP.redraw(); if (Net.connected) Net.broadcast({ t: 'sel', sel: bookState.sel }); }
+  }
+  if (id === 'host') Net.host();
+  if (id === 'join') { if (bookState.code.length >= 4) Net.join(bookState.code); else toast('Enter the 5-letter code'); }
+  if (id === 'leave') Net.leave();
+  if (id === 'enter') requestStartDungeon();
+  if (id === 'close') closeBook();
+  bookP.redraw();
+}
+function openBook() {
+  bookState.open = true; bookState.name = save.name;
+  const head = camera.getWorldPosition(V3()), f = camera.getWorldDirection(V3()); f.y = 0; f.normalize();
+  const m = bookP.mesh;
+  m.position.copy(head).addScaledVector(f, 0.8); m.position.y = head.y - 0.22;
+  m.lookAt(head.x, m.position.y, head.z); m.rotateX(-0.25);
+  m.visible = true; bookP.redraw(); Sound.click();
+}
+function closeBook() { bookState.open = false; if (bookP) bookP.mesh.visible = false; }
+
+/* =====================================================================
+   EQUIP / GRAB / TWO-HANDED GRIP
+   ===================================================================== */
+function giveToHand(w, h) {
+  for (const hh of HAND_LIST) if (hh.holding === w) hh.holding = null;
+  if (h.holding && h.holding !== w) h.holding = null;
+  w.primary = h; w.secondary = null; w.setHoldY(clamp(0, w.T.grip[0], w.T.grip[1]));
+  h.holding = w; w.resting = false; w.first = true;
+  pulse(h, 0.4, 40);
+}
+function equip(id, hand, temp = false) {
+  const def = WEAPON_BY_ID[id]; if (!def || (!temp && !isUnlocked(id))) return;
+  if (!temp) { save.equipped = id; persist(); }
+  if (myWeapon) { for (const h of HAND_LIST) if (h.holding === myWeapon) h.holding = null; myWeapon.dispose(); }
+  myWeapon = new Weapon(def);
+  giveToHand(myWeapon, hand && hand.active ? hand : hands.right);
+  menuP.redraw(); game.dungeon?.panel?.redraw();
+  toast(def.name, `${RAR[def.rarity].label} ${def.type} · ${def.dmg} power`, RAR[def.rarity].color, 2.5);
+}
+const _gp = V3();
+function updateGrab() {
+  const w = myWeapon;
+  for (const h of HAND_LIST) {
+    if (!h.active) continue;
+    // reward pickup in dungeon
+    if (h.gripPressed && game.rewardWeapon && h.pos.distanceTo(game.rewardWeapon.root.position) < 0.35) {
+      const id = game.rewardWeapon.def.id; game.rewardWeapon.dispose(); game.rewardWeapon = null;
+      equip(id, h); continue;
+    }
+    if (h.gripPressed && w && !h.holding) {
+      w.root.updateMatrixWorld(true);
+      const P = w.model.worldToLocal(_gp.copy(h.pos)), T = w.T;
+      const radial = Math.hypot(P.x, P.z);
+      if (radial < 0.12 && P.y > T.grip[0] - 0.07 && P.y < T.grip[1] + 0.07) {
+        const y = clamp(P.y, T.grip[0], T.grip[1]);
+        if (!w.primary) { w.primary = h; w.setHoldY(y); h.holding = w; w.resting = false; pulse(h, 0.5, 30); Sound.click(); }
+        else if (!w.secondary && w.primary !== h && (T.grip[1] - T.grip[0]) > 0.2) {
+          let ys = y;
+          if (Math.abs(ys - w.holdY) < 0.09) ys = clamp(w.holdY + (ys >= w.holdY ? 0.1 : -0.1), T.grip[0], T.grip[1]);
+          w.secondary = h; w.secY = ys; h.holding = w; pulse(h, 0.5, 30);
+        }
+      }
+    }
+    if (h.gripReleased && h.holding) {
+      const ww = h.holding; h.holding = null;
+      if (ww.secondary === h) ww.secondary = null;
+      else if (ww.primary === h) {
+        if (ww.secondary) { const s = ww.secondary; ww.secondary = null; ww.primary = s; ww.setHoldY(ww.secY); }
+        else { ww.primary = null; ww.vel.copy(h.vel).multiplyScalar(0.9); ww.resting = false; }
+      }
+    }
+    if (h.btnBPressed && w && w.primary !== h && w.secondary !== h) { giveToHand(w, h); Sound.whoosh(0.6); }
+  }
+}
+const _wm = new THREE.Matrix4(), _wx = V3(), _wy = V3(), _wz = V3();
+function updateWeapon(w, dt) {
+  if (w.primary) {
+    const p1 = w.primary.pos;
+    if (w.secondary) {
+      const f = _wz.subVectors(w.secondary.pos, p1);
+      if (w.secY < w.holdY) f.negate();
+      if (f.lengthSq() > 0.0025) {
+        const z = f.normalize().negate();                    // root +Z opposite to blade direction
+        const up = _wy.set(0, 1, 0).applyQuaternion(w.primary.quat);
+        up.addScaledVector(z, -up.dot(z));
+        if (up.lengthSq() < 1e-5) up.set(0, 1, 0).addScaledVector(z, -z.y);
+        up.normalize();
+        const x = _wx.crossVectors(up, z);
+        _wm.makeBasis(x, up, z); w.root.quaternion.setFromRotationMatrix(_wm);
+      } else w.root.quaternion.copy(w.primary.quat);
+    } else w.root.quaternion.copy(w.primary.quat);
+    w.root.position.copy(p1);
+  } else {
+    if (!w.resting) {
+      w.vel.y -= 9.8 * dt; w.root.position.addScaledVector(w.vel, dt);
+      if (w.root.position.y < 0.06) { w.root.position.y = 0.06; w.vel.set(0, 0, 0); w.resting = true; Sound.clang(0.25); }
+    }
+    if (w.resting) {
+      const f = _v1.set(0, 0, -1).applyQuaternion(w.root.quaternion); f.y = 0;
+      if (f.lengthSq() < 1e-4) f.set(0, 0, -1);
+      f.normalize();
+      const side = _v2.crossVectors(f, UP);
+      _wm.lookAt(_v3.set(0, 0, 0), f, side);
+      w.root.quaternion.slerp(_q2.setFromRotationMatrix(_wm), lerpK(8, dt));
+    }
+    const area = currentArea();
+    if (area) { const p = nearestWalkable(w.root.position.x, w.root.position.z, 0.1, area); w.root.position.x = p[0]; w.root.position.z = p[1]; }
+  }
+  w.root.updateMatrixWorld(true);
+  w.model.localToWorld(w.wa.copy(w.hitA)); w.model.localToWorld(w.wb.copy(w.hitB));
+  if (w.first) { w.tipPrev.copy(w.wb); w.first = false; }
+  w.tipVel.subVectors(w.wb, w.tipPrev).divideScalar(Math.max(dt, 1e-3)); w.tipPrev.copy(w.wb);
+}
+
+/* =====================================================================
+   COLLISION / MOVEMENT
+   ===================================================================== */
+function currentArea() { return game.mode === 'dungeon' && game.dungeon ? game.dungeon : lobby.area; }
+function nearestWalkable(x, z, r, area) {
+  let best = null, bd = Infinity;
+  for (const R of area.rects) {
+    if (R.gate >= 0 && !area.doors[R.gate].open) continue;
+    const cx = clamp(x, R.x0 + r, R.x1 - r), cz = clamp(z, R.z0 + r, R.z1 - r);
+    const d = (cx - x) ** 2 + (cz - z) ** 2;
+    if (d < bd) { bd = d; best = [cx, cz]; if (d === 0) break; }
+  }
+  return best || [x, z];
+}
+function resolvePlayer() {
+  const area = currentArea(); if (!area) return;
+  const head = camera.getWorldPosition(_v1);
+  let [nx, nz] = nearestWalkable(head.x, head.z, 0.22, area);
+  for (const o of area.obstacles) {
+    const dx = nx - o.x, dz = nz - o.z, d = Math.hypot(dx, dz), m = o.r + 0.22;
+    if (d < m && d > 1e-4) { nx = o.x + dx / d * m; nz = o.z + dz / d * m; }
+  }
+  rig.position.x += nx - head.x; rig.position.z += nz - head.z;
+}
+function updateLocomotion(dt) {
+  let mx = 0, mz = 0, turn = 0;
+  if (renderer.xr.isPresenting) {
+    mx = hands.left.stick[0]; mz = hands.left.stick[1];
+    const rx = hands.right.stick[0];
+    if (Math.abs(rx) > 0.7 && !game.turnLatch) { turn = -Math.sign(rx) * CONFIG.snapTurnDeg * Math.PI / 180; game.turnLatch = true; }
+    if (Math.abs(rx) < 0.3) game.turnLatch = false;
+  }
+  if (game.dead) mx = mz = 0;
+  if (Math.hypot(mx, mz) < 0.15) mx = mz = 0;
+  const head = camera.getWorldPosition(_v1);
+  if (turn) { rig.position.sub(head).applyAxisAngle(UP, turn).add(head); rig.rotation.y += turn; }
+  if (mx || mz) {
+    const f = camera.getWorldDirection(_v2); f.y = 0; f.normalize();
+    const r = _v3.set(-f.z, 0, f.x), sp = CONFIG.moveSpeed * dt;
+    rig.position.addScaledVector(r, mx * sp).addScaledVector(f, -mz * sp);
+  }
+  resolvePlayer();
+}
+function teleport(x, z, yaw = 0) { game.pendingTeleport = { x, z, yaw }; }
+function applyTeleport(t) {
+  rig.rotation.y = t.yaw; rig.updateMatrixWorld(true);
+  const head = camera.getWorldPosition(_v1);
+  rig.position.x += t.x - head.x; rig.position.z += t.z - head.z;
+  for (const h of HAND_LIST) h.prevPos.set(1e9, 0, 0);
+  if (myWeapon) myWeapon.first = true;
+}
+const slotX = s => [0, 1.1, -1.1, 2.2, -2.2, 0.55][s % 6];
+
+/* =====================================================================
+   UI RAYS (point + trigger)
+   ===================================================================== */
+const raycaster = new THREE.Raycaster(); raycaster.far = 12;
+const _hoverMap = new Map();
+function uiTargets() {
+  if (game.mode === 'dungeon') return game.dungeon?.panel ? [game.dungeon.panel.mesh] : [];
+  if (game.mode !== 'lobby') return [];
+  const t = [menuP.mesh, lobby.bookHit];
+  if (bookState.open) t.push(bookP.mesh);
+  return t;
+}
+function updateRays() {
+  const targets = uiTargets(); _hoverMap.clear();
+  for (const h of HAND_LIST) {
+    h.laser.visible = h.dot.visible = false;
+    if (!h.active || h.noRay || !targets.length) continue;
+    raycaster.set(h.rayO, h.rayD);
+    const hit = raycaster.intersectObjects(targets, false)[0];
+    if (!hit) continue;
+    if (renderer.xr.isPresenting) {
+      h.laser.visible = h.dot.visible = true;
+      h.laser.position.copy(h.rayO); h.laser.quaternion.setFromUnitVectors(_v1.set(0, 0, -1), h.rayD); h.laser.scale.set(1, 1, hit.distance);
+      h.dot.position.copy(hit.point);
+    }
+    const pnl = hit.object.userData.panel;
+    if (pnl) {
+      const id = hit.uv ? pnl.hit(hit.uv) : null;
+      if (!_hoverMap.has(pnl) || id) _hoverMap.set(pnl, id);
+      if (h.trigPressed) { h.trigConsumed = true; if (id) { Sound.click(); pulse(h, 0.25, 20); pnl.onClick(id, h); } }
+    } else if (hit.object.userData.onClick && h.trigPressed) { h.trigConsumed = true; hit.object.userData.onClick(h); }
+  }
+  for (const p of [menuP, bookP, game.dungeon?.panel]) if (p) p.setHover(_hoverMap.get(p) ?? null);
+}
+
+/* =====================================================================
+   ENEMIES
+   ===================================================================== */
+const ENEMY_KINDS = {
+  skeleton:   { name: 'Skeleton', s: 1.0, hp: 45, dmg: 9, speed: 1.5, weapon: 'Rusty Shortsword', mat: 'bone' },
+  goblin:     { name: 'Goblin', s: 0.78, hp: 32, dmg: 7, speed: 2.0, weapon: 'Mudfang Cleaver', mat: 'goblin' },
+  orc:        { name: 'Orc', s: 1.18, hp: 85, dmg: 15, speed: 1.15, weapon: 'Iron Mace', mat: 'orc' },
+  darkknight: { name: 'Dark Knight', s: 1.05, hp: 100, dmg: 14, speed: 1.35, weapon: 'Iron Arming Sword', mat: 'dark' },
+  dreadlord:  { name: 'Dread Lord', s: 1.55, hp: 420, dmg: 24, speed: 1.25, weapon: "Executioner's Sword", mat: 'dark', boss: true },
+  dummy:      { name: 'Training Dummy', s: 1.0, hp: 500, dmg: 0, speed: 0, weapon: null, mat: 'dummy', dummy: true },
+  warchief:   { name: 'Orc Warchief', s: 1.65, hp: 460, dmg: 26, speed: 1.1, weapon: 'Stone Maul', mat: 'orc', boss: true },
+};
+const EMATS = {
+  bone:   { skin: { color: 0xe3dccb, roughness: 0.7 }, armor: { color: 0x4a3b2a, roughness: 0.9 }, eye: 0x66ccff },
+  goblin: { skin: { color: 0x5e8a3a, roughness: 0.8 }, armor: { color: 0x5a3d22, roughness: 0.9 }, eye: 0xffdd33 },
+  orc:    { skin: { color: 0x4f6b35, roughness: 0.8 }, armor: { color: 0x3a3a3a, metalness: 0.7, roughness: 0.5 }, eye: 0xff5522 },
+  dummy:  { skin: { color: 0xc9a25a, roughness: 1 }, armor: { color: 0x6b4a2a, roughness: 0.9 }, eye: 0x222222 },
+  dark:   { skin: { color: 0x1c1c22, metalness: 0.9, roughness: 0.35 }, armor: { color: 0x3a1414, metalness: 0.6, roughness: 0.5 }, eye: 0xff2a1a },
+};
+const STATES = ['idle', 'chase', 'windup', 'strike', 'recover', 'stagger', 'dead'];
+const limbDown = (r, len) => new THREE.CylinderGeometry(r * 0.85, r, len, 10).translate(0, -len / 2, 0);
+class Enemy {
+  constructor(idx, spec, parent) {
+    const K = ENEMY_KINDS[spec.kind];
+    Object.assign(this, { idx, K, kind: spec.kind, room: spec.room, s: K.s });
+    this.maxHp = Math.round(K.hp * spec.hpMul); this.hp = this.maxHp; this.dmg = Math.round(K.dmg * spec.dmgMul);
+    this.pos = V3(spec.x, 0, spec.z); this.netPos = this.pos.clone(); this.ry = 0; this.netRy = 0;
+    this.state = 'idle'; this.t = 0; this.cd = 0.6 + Math.random(); this.strikeN = 0; this.lastHitStrike = -1;
+    this.kb = V3(); this.phase = Math.random() * 6; this.moving = 0; this.flash = 0; this.hitCd = 0; this.active = false; this.side = 1;
+    this.wdef = K.weapon ? WEAPON_BY_NAME[K.weapon] : null; this.WT = this.wdef ? TYPES[this.wdef.type] : null;
+    this.reach = this.WT ? (0.62 + this.WT.hit[1] * 0.85) * this.s : 1;
+    this.wa = V3(); this.wb = V3();
+    this.build(parent);
+  }
+  build(parent) {
+    const E = EMATS[this.K.mat], s = this.s;
+    this.skinMat = new THREE.MeshStandardMaterial({ ...E.skin, emissive: 0x000000 });
+    const armor = new THREE.MeshStandardMaterial(E.armor), eye = new THREE.MeshBasicMaterial({ color: E.eye, toneMapped: false });
+    const root = new THREE.Group(), body = new THREE.Group(); root.add(body); body.scale.setScalar(s); parent.add(root);
+    const box = (w, h, d, mat, x, y, z, par = body) => { const m = new THREE.Mesh(KG.box, mat); m.scale.set(w, h, d); m.position.set(x, y, z); par.add(m); return m; };
+    const sph = (r, mat, x, y, z, par = body) => { const m = new THREE.Mesh(KG.sphere, mat); m.scale.setScalar(r); m.position.set(x, y, z); par.add(m); return m; };
+    const sk = this.kind === 'skeleton', skin = this.skinMat;
+    box(0.3, 0.12, 0.18, sk ? skin : armor, 0, 0.95, 0);
+    if (sk) {
+      box(0.05, 0.46, 0.05, skin, 0, 1.2, -0.05);
+      for (let i = 0; i < 4; i++) box(0.3 - i * 0.03, 0.03, 0.17, skin, 0, 1.08 + i * 0.09, 0);
+    } else {
+      box(0.36, 0.48, 0.22, this.K.mat === 'dark' ? skin : armor, 0, 1.2, 0);
+      sph(0.09, armor, -0.24, 1.42, 0); sph(0.09, armor, 0.24, 1.42, 0);
+    }
+    const head = new THREE.Group(); head.position.set(0, 1.6, 0); body.add(head);
+    if (this.K.mat === 'dark') {
+      const h = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.115, 0.26, 14), skin); head.add(h);
+      box(0.16, 0.02, 0.02, eye, 0, 0.02, 0.118, head);
+      const horn = new THREE.ConeGeometry(0.03, 0.14, 6);
+      for (const x of [-0.1, 0.1]) { const m = new THREE.Mesh(horn, armor); m.position.set(x, 0.16, 0); m.rotation.z = -x * 4; head.add(m); }
+    } else {
+      sph(0.12, skin, 0, 0, 0, head);
+      sph(0.022, eye, -0.045, 0.02, 0.1, head); sph(0.022, eye, 0.045, 0.02, 0.1, head);
+      if (sk) box(0.12, 0.04, 0.08, skin, 0, -0.1, 0.04, head);
+      if (this.kind === 'goblin') for (const x of [-1, 1]) { const m = new THREE.Mesh(new THREE.ConeGeometry(0.03, 0.14, 6), skin); m.position.set(x * 0.13, 0.03, 0); m.rotation.z = -x * 1.3; head.add(m); }
+      if (this.K.mat === 'orc') for (const x of [-1, 1]) { const m = new THREE.Mesh(new THREE.ConeGeometry(0.012, 0.05, 6), MAT.parchment); m.position.set(x * 0.04, -0.07, 0.1); head.add(m); }
+    }
+    const legGeo = limbDown(sk ? 0.035 : 0.058, 0.9), armGeo = limbDown(sk ? 0.03 : 0.05, 0.6);
+    this.legL = new THREE.Group(); this.legL.position.set(-0.1, 0.92, 0); body.add(this.legL);
+    this.legR = new THREE.Group(); this.legR.position.set(0.1, 0.92, 0); body.add(this.legR);
+    for (const L of [this.legL, this.legR]) { L.add(new THREE.Mesh(legGeo, skin)); box(0.1, 0.06, 0.2, armor, 0, -0.88, 0.04, L); }
+    this.armL = new THREE.Group(); this.armL.position.set(-0.24, 1.4, 0); body.add(this.armL);
+    this.armR = new THREE.Group(); this.armR.position.set(0.24, 1.4, 0); body.add(this.armR);
+    this.armL.add(new THREE.Mesh(armGeo, skin)); this.armR.add(new THREE.Mesh(armGeo, skin));
+    sph(0.05, skin, 0, -0.6, 0, this.armL);
+    const hand = new THREE.Group(); hand.position.set(0, -0.6, 0); this.armR.add(hand);
+    sph(0.05, skin, 0, 0, 0, hand);
+    if (this.wdef) {
+      const wrapG = new THREE.Group(); wrapG.rotation.x = Math.PI / 2; hand.add(wrapG);
+      this.wmodel = buildWeaponModel(this.wdef); wrapG.add(this.wmodel);
+      this.wA = V3(...this.WT.hitA); this.wB = V3(...this.WT.hitB);
+    } else {
+      const post = new THREE.Mesh(KG.box, armor); post.scale.set(0.08, 1.0, 0.08); post.position.set(0, 0.5, -0.12); body.add(post);
+    }
+    // hp bar
+    this.bar = new THREE.Group(); this.bar.position.y = 1.95 * s; root.add(this.bar);
+    const bg = new THREE.Mesh(new THREE.PlaneGeometry(0.5, 0.06), new THREE.MeshBasicMaterial({ color: 0x220808, toneMapped: false }));
+    this.barFg = new THREE.Mesh(new THREE.PlaneGeometry(0.48, 0.04).translate(0.24, 0, 0), new THREE.MeshBasicMaterial({ color: this.K.boss ? 0xffb020 : 0xd02020, toneMapped: false }));
+    this.barFg.position.set(-0.24, 0, 0.002);
+    this.bar.add(bg); this.bar.add(this.barFg); this.bar.visible = false;
+    this.root = root; this.body = body;
+  }
+  setState(s) { this.state = s; this.t = 0; }
+  turnTo(want, dt, rate) { const d = Math.atan2(Math.sin(want - this.ry), Math.cos(want - this.ry)); this.ry += d * lerpK(rate, dt); }
+  inRoom(p, D, pad) { const R = D.rooms[this.room]; return p.x > R.x0 - pad && p.x < R.x1 + pad && p.z > R.z0 - pad && p.z < R.z1 + pad; }
+  think(dt, players, D) {
+    this.t += dt;
+    if (this.state === 'dead') return;
+    if (this.K.dummy) {
+      this.active = true; this.moving = 0;
+      if (this.state === 'stagger' && this.t > 0.5) this.setState('idle');
+      if (game.time - (this.lastHit ?? -99) > 2.5) this.hp = this.maxHp;
+      return;
+    }
+    if (!this.active) {
+      for (const p of players) if (this.inRoom(p.p, D, 0.6)) this.active = true;
+      if (!this.active) { this.moving = 0; return; }
+    }
+    let target = null, best = 1e9;
+    for (const p of players) { const d = Math.hypot(p.p.x - this.pos.x, p.p.z - this.pos.z); if (d < best) { best = d; target = p; } }
+    this.moving = 0;
+    if (!target) { if (this.state === 'chase') this.setState('idle'); return; }
+    const dx = target.p.x - this.pos.x, dz = target.p.z - this.pos.z, want = Math.atan2(dx, dz);
+    switch (this.state) {
+      case 'idle': case 'chase':
+        this.state = 'chase'; this.turnTo(want, dt, 6);
+        if (best > this.reach * 0.85) {
+          this.pos.x += Math.sin(this.ry) * this.K.speed * dt; this.pos.z += Math.cos(this.ry) * this.K.speed * dt; this.moving = 1;
+        } else { this.cd -= dt; if (this.cd <= 0) this.setState('windup'); }
+        break;
+      case 'windup': this.turnTo(want, dt, 3); if (this.t > 0.75) { this.setState('strike'); this.strikeN++; this.side = Math.random() < 0.5 ? -1 : 1; } break;
+      case 'strike': this.pos.x += Math.sin(this.ry) * 0.9 * dt; this.pos.z += Math.cos(this.ry) * 0.9 * dt; if (this.t > 0.3) this.setState('recover'); break;
+      case 'recover': if (this.t > 0.7) { this.setState('chase'); this.cd = 0.5 + Math.random() * 1.3; } break;
+      case 'stagger': if (this.t > 0.6) { this.setState('chase'); this.cd = 0.3 + Math.random() * 0.6; } break;
+    }
+    if (best < 0.55 * this.s && best > 1e-3) { this.pos.x -= dx / best * (0.55 * this.s - best); this.pos.z -= dz / best * (0.55 * this.s - best); }
+  }
+  physics(dt, D) {
+    if (this.K.dummy) this.kb.set(0, 0, 0);
+    this.pos.addScaledVector(this.kb, dt); this.kb.multiplyScalar(Math.exp(-6 * dt));
+    const R = D.rooms[this.room], m = 0.35 * this.s + 0.2;
+    this.pos.x = clamp(this.pos.x, R.x0 + m, R.x1 - m); this.pos.z = clamp(this.pos.z, R.z0 + m, R.z1 - m);
+  }
+  takeHit(dmg, dx, dz) {
+    if (this.state === 'dead') return false;
+    if (this.K.dummy) { this.hp -= dmg; this.flash = 0.2; this.lastHit = game.time; if (this.hp <= 0) this.hp = this.maxHp; this.setState('stagger'); return false; }
+    this.hp -= dmg; this.flash = 0.2; this.active = true;
+    const k = Math.min(2.5, dmg / 12) / (this.K.boss ? 3 : 1);
+    this.kb.x += dx * k; this.kb.z += dz * k;
+    if (this.hp <= 0) { this.hp = 0; this.setState('dead'); return true; }
+    const big = dmg > this.maxHp * (this.K.boss ? 0.09 : 0.22);
+    if (big && this.state !== 'strike') this.setState('stagger');
+    else if (this.state === 'windup' && dmg > this.maxHp * (this.K.boss ? 0.06 : 0.12)) this.setState('stagger');
+    return false;
+  }
+  blocked() { if (this.state === 'strike' || this.state === 'windup') this.setState('stagger'); }
+  netStep(dt) {
+    this.t += dt;
+    this.pos.lerp(this.netPos, lerpK(12, dt));
+    this.ry += Math.atan2(Math.sin(this.netRy - this.ry), Math.cos(this.netRy - this.ry)) * lerpK(12, dt);
+    this.moving = this.state === 'chase' ? 1 : 0;
+  }
+  animate(dt) {
+    this.phase += dt * (1.5 + 7 * this.moving);
+    const sw = Math.sin(this.phase) * 0.55 * this.moving;
+    this.legL.rotation.x = sw; this.legR.rotation.x = -sw; this.armL.rotation.x = -sw * 0.6;
+    let ax = -0.5 + Math.sin(this.phase * 0.7) * 0.05, bx = 0, by = 0;
+    const t = this.t;
+    switch (this.state) {
+      case 'windup': { const k = Math.min(1, t / 0.75), e = k * k * (3 - 2 * k); ax = -0.5 - 2.7 * e; bx = -0.12 * e; break; }
+      case 'strike': { const k = Math.min(1, t / 0.3); ax = -3.2 + 2.9 * k * k; bx = 0.18 * k; by = this.side * 0.35 * Math.sin(k * Math.PI); break; }
+      case 'recover': { const k = Math.min(1, t / 0.7); ax = -0.3 - 0.2 * k; bx = 0.18 * (1 - k); break; }
+      case 'stagger': { const k = Math.min(1, t / 0.6); ax = 0.2; bx = -0.35 * (1 - k); break; }
+      case 'dead': { const k = Math.min(1, t / 0.7); bx = -Math.PI / 2 * k * k; ax = 0.3; this.legL.rotation.x = this.legR.rotation.x = 0; break; }
+    }
+    this.armR.rotation.x = ax; this.body.rotation.x = bx; this.body.rotation.y = by;
+    this.root.position.set(this.pos.x, this.state === 'dead' && t > 2.5 ? -(t - 2.5) * 0.4 : 0, this.pos.z);
+    this.root.rotation.y = this.ry;
+    this.root.visible = !(this.state === 'dead' && t > 5);
+    this.flash = Math.max(0, this.flash - dt);
+    this.skinMat.emissive.setRGB(this.flash * 4, this.flash * 0.5, 0);
+    this.bar.visible = this.state !== 'dead' && (this.hp < this.maxHp || this.K.boss) && this.active;
+    if (this.bar.visible) {
+      this.barFg.scale.x = Math.max(0.001, this.hp / this.maxHp);
+      this.bar.quaternion.copy(this.root.quaternion).invert().multiply(camera.getWorldQuaternion(_q1));
+    }
+    this.root.updateMatrixWorld(true);
+    if (this.wmodel) { this.wmodel.localToWorld(this.wa.copy(this.wA)); this.wmodel.localToWorld(this.wb.copy(this.wB)); }
+  }
+}
+
+/* =====================================================================
+   DUNGEON GENERATION (seeded so every player gets the same dungeon)
+   ===================================================================== */
+function generateDungeon(seed, level, nPlayers) {
+  const R = mulberry32(seed);
+  const D = { seed, level, sub: 'dungeon', rooms: [], corridors: [], rects: [], doors: [], obstacles: [], torches: [], props: [], enemies: [] };
+  const hpMul = (1 + 0.15 * (level - 1)) * (1 + 0.4 * (nPlayers - 1)), dmgMul = 1 + 0.08 * (level - 1);
+  const nCombat = 3 + Math.min(3, Math.floor((level - 1) / 2));
+  let zTop = 0;
+  const addRoom = (w, d, cx, kind) => {
+    const room = { x0: cx - w / 2, x1: cx + w / 2, z1: zTop, z0: zTop - d, h: kind === 'boss' ? 6 : 4.2, kind, enemies: [], cleared: kind === 'entrance' };
+    D.rooms.push(room); zTop = room.z0; return room;
+  };
+  const spawnE = (kind, x, z, roomIdx) => { D.rooms[roomIdx].enemies.push(D.enemies.length); D.enemies.push({ kind, x, z, room: roomIdx, hpMul, dmgMul }); };
+  const r0 = addRoom(7, 7, 0, 'entrance');
+  D.rects.push({ x0: r0.x0, x1: r0.x1, z0: r0.z0, z1: r0.z1, gate: -1 });
+  D.torches.push({ x: r0.x0 + 0.06, z: -3.5, nx: 1, nz: 0 }, { x: r0.x1 - 0.06, z: -3.5, nx: -1, nz: 0 });
+  const pool = ['skeleton', 'goblin', 'skeleton'];
+  if (level >= 2) pool.push('orc');
+  if (level >= 3) pool.push('darkknight');
+  if (level >= 5) pool.push('darkknight', 'orc');
+  for (let i = 1; i <= nCombat + 1; i++) {
+    const boss = i === nCombat + 1, L = 4 + Math.floor(R() * 3);
+    const doorIdx = D.doors.length;
+    D.doors.push({ z: zTop, open: i === 1, t: i === 1 ? 1 : 0, mesh: null });
+    const corr = { z1: zTop, z0: zTop - L };
+    D.corridors.push(corr);
+    D.rects.push({ x0: -1.4, x1: 1.4, z0: corr.z0 - 0.6, z1: corr.z1 + 0.6, gate: doorIdx });
+    zTop = corr.z0;
+    const w = boss ? 14 : 8 + Math.floor(R() * 5), d = boss ? 14 : 8 + Math.floor(R() * 5), cx = boss ? 0 : Math.round((R() - 0.5) * 4);
+    const room = addRoom(w, d, cx, boss ? 'boss' : 'combat'); const ri = D.rooms.length - 1;
+    D.rects.push({ x0: room.x0, x1: room.x1, z0: room.z0, z1: room.z1, gate: doorIdx });
+    if (w >= 10 && d >= 10) for (const sx of [-1, 1]) for (const sz of [0.3, 0.7]) {
+      const px = cx + sx * (w / 2 - 2.2), pz = room.z1 - d * sz;
+      D.props.push({ t: 'pillar', x: px, z: pz, h: room.h }); D.obstacles.push({ x: px, z: pz, r: 0.45 });
+    }
+    const np = 1 + Math.floor(R() * 3);
+    for (let k = 0; k < np; k++) {
+      const side = R() < 0.5 ? -1 : 1, px = side < 0 ? room.x0 + 0.7 : room.x1 - 0.7, pz = room.z0 + 1.2 + R() * (d - 2.4);
+      D.props.push({ t: R() < 0.5 ? 'barrel' : 'crate', x: px, z: pz, ry: R() * 6 }); D.obstacles.push({ x: px, z: pz, r: 0.38 });
+    }
+    for (const zz of [0.25, 0.75]) {
+      D.torches.push({ x: room.x0 + 0.06, z: room.z1 - d * zz, nx: 1, nz: 0 });
+      D.torches.push({ x: room.x1 - 0.06, z: room.z1 - d * zz, nx: -1, nz: 0 });
+    }
+    if (boss) {
+      spawnE(level % 2 === 1 ? 'dreadlord' : 'warchief', cx, room.z0 + d * 0.45, ri);
+      if (level >= 3) { spawnE(pool[Math.floor(R() * pool.length)], cx - 3, room.z0 + d * 0.5, ri); spawnE(pool[Math.floor(R() * pool.length)], cx + 3, room.z0 + d * 0.5, ri); }
+      D.chest = { x: cx, z: room.z0 + 2.2 }; D.obstacles.push({ x: cx, z: room.z0 + 2.2, r: 0.5 });
+      D.exit = { x: cx, z: room.z0 + 0.5 };
+    } else {
+      const n = Math.min(8, 2 + Math.floor(level * 0.5) + (nPlayers - 1) + Math.floor(R() * 2));
+      for (let k = 0; k < n; k++) {
+        const kind = pool[Math.floor(R() * pool.length)];
+        spawnE(kind, room.x0 + 1.5 + R() * (w - 3), room.z0 + 1.5 + R() * (d - 3) * 0.7, ri);
+      }
+    }
+  }
+  return D;
+}
+function buildDungeon(D) {
+  const G = new THREE.Group(); scene.add(G); D.group = G;
+  torchFlames.length = 0;
+  D.rooms.forEach((room, i) => {
+    const h = room.h;
+    floorPlane(G, room.x0, room.x1, room.z0, room.z1);
+    floorPlane(G, room.x0, room.x1, room.z0, room.z1, h, MAT.ceil, true);
+    wallPlane(G, room.x0, room.z1, room.x0, room.z0, h); wallPlane(G, room.x1, room.z0, room.x1, room.z1, h);
+    wallWithGap(G, room.x0, room.x1, room.z1, h, i > 0);
+    wallWithGap(G, room.x0, room.x1, room.z0, h, i < D.rooms.length - 1);
+  });
+  for (const c of D.corridors) {
+    floorPlane(G, -1.4, 1.4, c.z0, c.z1);
+    floorPlane(G, -1.4, 1.4, c.z0, c.z1, 3, MAT.ceil, true);
+    wallPlane(G, -1.4, c.z1, -1.4, c.z0, 3); wallPlane(G, 1.4, c.z0, 1.4, c.z1, 3);
+  }
+  for (const door of D.doors) {
+    const g = new THREE.Group(); g.position.set(0, door.open ? 2.8 : 0, door.z);
+    for (let x = -1.3; x <= 1.31; x += 0.26) { const b = new THREE.Mesh(KG.box, MAT.iron); b.scale.set(0.045, 3.0, 0.045); b.position.set(x, 1.5, 0); g.add(b); }
+    for (const y of [0.4, 1.4, 2.4]) { const b = new THREE.Mesh(KG.box, MAT.iron); b.scale.set(2.8, 0.05, 0.05); b.position.set(0, y, 0); g.add(b); }
+    for (let x = -1.3; x <= 1.31; x += 0.26) { const sp = new THREE.Mesh(new THREE.ConeGeometry(0.03, 0.12, 6), MAT.iron); sp.position.set(x, -0.04, 0); sp.rotation.x = Math.PI; g.add(sp); }
+    G.add(g); door.mesh = g;
+  }
+  for (const t of D.torches) makeTorch(G, t.x, 2.1, t.z, t.nx, t.nz);
+  for (const p of D.props) {
+    if (p.t === 'pillar') {
+      const m = new THREE.Mesh(scaleUV(new THREE.CylinderGeometry(0.4, 0.45, p.h, 14), 2, p.h / 2), MAT.wall); m.position.set(p.x, p.h / 2, p.z); G.add(m);
+    } else if (p.t === 'barrel') {
+      const m = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, 0.8, 14), MAT.wood); m.position.set(p.x, 0.4, p.z); G.add(m);
+      for (const y of [0.15, 0.65]) { const r = new THREE.Mesh(new THREE.TorusGeometry(0.305, 0.015, 6, 20), MAT.iron); r.rotation.x = Math.PI / 2; r.position.set(p.x, y, p.z); G.add(r); }
+    } else {
+      const m = new THREE.Mesh(KG.box, MAT.wood); m.scale.set(0.65, 0.65, 0.65); m.position.set(p.x, 0.325, p.z); m.rotation.y = p.ry; G.add(m);
+    }
+  }
+  // treasure chest + exit portal (boss room)
+  const ch = new THREE.Group(); ch.position.set(D.chest.x, 0, D.chest.z); G.add(ch);
+  const cb = new THREE.Mesh(KG.box, MAT.wood); cb.scale.set(0.9, 0.5, 0.55); cb.position.y = 0.25; ch.add(cb);
+  for (const x of [-0.3, 0.3]) { const band = new THREE.Mesh(KG.box, MAT.gold); band.scale.set(0.05, 0.52, 0.57); band.position.set(x, 0.25, 0); ch.add(band); }
+  const lid = new THREE.Group(); lid.position.set(0, 0.5, -0.275); ch.add(lid);
+  const lm = new THREE.Mesh(new THREE.CylinderGeometry(0.275, 0.275, 0.9, 16, 1, false, 0, Math.PI), MAT.wood);
+  lm.rotation.z = Math.PI / 2; lm.rotation.y = Math.PI / 2; lm.position.set(0, 0, 0.275); lid.add(lm);
+  D.chestLid = lid;
+  const ex = new THREE.Group(); ex.position.set(D.exit.x, 0, D.exit.z); ex.visible = false; G.add(ex);
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(1.0, 0.1, 10, 36), MAT.gold); ring.position.y = 1.3; ex.add(ring);
+  const disc = new THREE.Mesh(new THREE.CircleGeometry(0.95, 36), new THREE.MeshBasicMaterial({ map: portalDisc.material.map, transparent: true, opacity: 0.9, side: THREE.DoubleSide, toneMapped: false }));
+  disc.position.y = 1.3; ex.add(disc);
+  D.exitMesh = ex;
+  D.enemyObjs = D.enemies.map((e, i) => new Enemy(i, e, G));
+}
+/* =====================================================================
+   ARENA (Sandbox + PvP)
+   ===================================================================== */
+function generateArena(seed, sub) {
+  const D = {
+    seed, level: 0, sub, rooms: [{ x0: -9, x1: 9, z0: -9, z1: 9, h: 7, kind: 'arena', enemies: [], cleared: true }],
+    corridors: [], rects: [{ x0: -9, x1: 9, z0: -9, z1: 9, gate: -1 }], doors: [], obstacles: [], torches: [], props: [], enemies: [],
+  };
+  const dummies = sub === 'pvp' ? [[-3, -7.5], [3, -7.5]] : [[-3, -4], [0, -5], [3, -4]];
+  for (const [x, z] of dummies) D.enemies.push({ kind: 'dummy', x, z, room: 0, hpMul: 1, dmgMul: 1 });
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) { D.props.push({ t: 'pillar', x: sx * 6.8, z: sz * 6.8, h: 4 }); D.obstacles.push({ x: sx * 6.8, z: sz * 6.8, r: 0.5 }); }
+  for (const k of [-6, 0, 6]) {
+    D.torches.push({ x: -8.94, z: k, nx: 1, nz: 0 }, { x: 8.94, z: k, nx: -1, nz: 0 }, { x: k, z: -8.94, nx: 0, nz: 1 });
+    if (k !== 0) D.torches.push({ x: k, z: 8.94, nx: 0, nz: -1 });
+  }
+  D.obstacles.push({ x: 4.75, z: 5, r: 0.45 });
+  D.exit = { x: 0, z: 8.2 };
+  return D;
+}
+function buildArena(D) {
+  const G = new THREE.Group(); scene.add(G); D.group = G; torchFlames.length = 0;
+  const H = 7;
+  floorPlane(G, -9, 9, -9, 9, 0, MAT.sand);
+  wallPlane(G, -9, 9, -9, -9, H); wallPlane(G, -9, -9, 9, -9, H); wallPlane(G, 9, -9, 9, 9, H); wallPlane(G, 9, 9, -9, 9, H);
+  for (let i = -9; i <= 9.01; i += 1.5) for (const [x, z] of [[i, -9], [i, 9], [-9, i], [9, i]]) {
+    const m = new THREE.Mesh(KG.box, MAT.wall); m.scale.set(0.7, 0.6, 0.7); m.position.set(x, H + 0.3, z); G.add(m);
+  }
+  for (const x of [-4.5, 4.5]) {
+    const b = new THREE.Mesh(new THREE.PlaneGeometry(1.2, 2.8), MAT.banner); b.position.set(x, 4.4, -8.96); G.add(b);
+    const em = new THREE.Mesh(new THREE.CircleGeometry(0.3, 24), MAT.gold); em.position.set(x, 4.8, -8.95); G.add(em);
+  }
+  for (const p of D.props) {
+    const m = new THREE.Mesh(scaleUV(new THREE.CylinderGeometry(0.45, 0.5, p.h, 14), 2, p.h / 2), MAT.wall); m.position.set(p.x, p.h / 2, p.z); G.add(m);
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.6, 0.6, 0.2, 14), MAT.wall); cap.position.set(p.x, p.h, p.z); G.add(cap);
+  }
+  for (const t of D.torches) makeTorch(G, t.x, 2.3, t.z, t.nx, t.nz);
+  // stars
+  const sg = new THREE.BufferGeometry(), sp = [];
+  for (let i = 0; i < 700; i++) { const a = Math.random() * Math.PI * 2, y = 0.15 + Math.random() * 0.85, r = Math.sqrt(1 - y * y); sp.push(Math.cos(a) * r * 80, y * 80, Math.sin(a) * r * 80); }
+  sg.setAttribute('position', new THREE.Float32BufferAttribute(sp, 3));
+  G.add(new THREE.Points(sg, new THREE.PointsMaterial({ color: 0xdfe8ff, size: 0.35, toneMapped: false })));
+  // exit portal (behind spawn)
+  const ex = new THREE.Group(); ex.position.set(D.exit.x, 0, D.exit.z); G.add(ex);
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(1.0, 0.1, 10, 36), MAT.gold); ring.position.y = 1.3; ex.add(ring);
+  const disc = new THREE.Mesh(new THREE.CircleGeometry(0.95, 36), new THREE.MeshBasicMaterial({ map: portalDisc.material.map, transparent: true, opacity: 0.9, side: THREE.DoubleSide, toneMapped: false }));
+  disc.position.y = 1.3; ex.add(disc);
+  D.exitMesh = ex;
+  // panel: sandbox armory or pvp scoreboard
+  const sb = D.sub === 'sandbox';
+  D.panel = sb ? new CanvasPanel(2.6, 1.9, 1600, 1170, drawSandbox) : new CanvasPanel(2.0, 1.4, 1000, 700, drawScore);
+  D.panel.onClick = sb ? sandboxClick : () => { };
+  D.panel.mesh.position.set(4.7, 1.55, 5); D.panel.mesh.rotation.y = -Math.PI / 2; G.add(D.panel.mesh);
+  const board = new THREE.Mesh(KG.box, MAT.wood); board.scale.set(0.08, sb ? 2.05 : 1.55, sb ? 2.75 : 2.15); board.position.set(4.77, 1.55, 5); G.add(board);
+  D.enemyObjs = D.enemies.map((e, i) => new Enemy(i, e, G));
+  D.panel.redraw();
+}
+function arenaSpawn(slot) {
+  if (game.sub === 'pvp') { const a = slot * Math.PI * 2 / 6, x = Math.sin(a) * 6, z = Math.cos(a) * 6; return { x, z, yaw: Math.atan2(x, z) }; }
+  return { x: slotX(slot), z: 6, yaw: 0 };
+}
+function spawnPoint() { return game.sub === 'dungeon' ? { x: slotX(game.slot) * 0.8, z: -2.0, yaw: 0 } : arenaSpawn(game.slot); }
+const sbState = { tab: 'common' };
+const SPAWNABLE = [['skeleton', 'Skeleton'], ['goblin', 'Goblin'], ['orc', 'Orc'], ['darkknight', 'Dark Knight'], ['dreadlord', 'Dread Lord (boss)'], ['warchief', 'Orc Warchief (boss)']];
+function drawSandbox(c, W, H, p) {
+  const g = c.createLinearGradient(0, 0, 0, H); g.addColorStop(0, '#2b1d10'); g.addColorStop(1, '#150e07');
+  c.fillStyle = g; c.fillRect(0, 0, W, H); c.strokeStyle = '#c9a45c'; c.lineWidth = 8; c.strokeRect(8, 8, W - 16, H - 16);
+  text(c, 'SANDBOX ARMORY', 560, 56, 'bold 58px Georgia, serif', '#ffe2a0', 'center');
+  text(c, 'Try any weapon — new unlocks still come only from dungeons', 560, 102, '25px Georgia, serif', '#d8c8a0', 'center');
+  const tabs = [['starter', 'Starter', '#e8dcc0'], ...RARITIES.map(r => [r.key, r.label[0] + r.label.slice(1).toLowerCase(), r.color])];
+  tabs.forEach(([k, l, col], i) => p.btn('tab:' + k, 40 + i * 210, 128, 200, 60, l,
+    { fill: sbState.tab === k ? '#6b5220' : '#2e2112', stroke: col, font: 'bold 28px Georgia, serif', color: col }));
+  const list = sbState.tab === 'starter' ? [STARTER] : WEAPONS_OF(sbState.tab), eq = myWeapon?.def.id;
+  list.forEach((w, i) => {
+    const col = Math.floor(i / 18), row = i % 18;
+    p.btn('w:' + w.id, 40 + col * 530, 206 + row * 52, 515, 46, w.name + (eq === w.id ? '  ✓' : ''),
+      { font: 'bold 24px Georgia, serif', align: 'left', r: 6, lw: 2, fill: eq === w.id ? '#6b5220' : '#2e2112', stroke: RAR[w.rarity].color });
+  });
+  const X = 1110, RW = 450;
+  text(c, 'Spawn Foes', X + RW / 2, 158, 'bold 40px Georgia, serif', '#ffe2a0', 'center');
+  SPAWNABLE.forEach(([k, l], i) => p.btn('sp:' + k, X, 200 + i * 84, RW, 70, l, { font: 'bold 28px Georgia, serif' }));
+  p.btn('clear', X, 716, RW, 70, 'Clear Foes', { fill: '#5a1a14', hfill: '#7a2a20', font: 'bold 30px Georgia, serif' });
+  p.btn('heal', X, 802, RW, 70, 'Heal Me', { fill: '#1f4a24', hfill: '#2e6a34', font: 'bold 30px Georgia, serif' });
+  const alive = game.dungeon ? game.dungeon.enemyObjs?.filter(e => !e.K.dummy && e.state !== 'dead').length || 0 : 0;
+  text(c, `Foes alive: ${alive}`, X + RW / 2, 920, '28px Georgia, serif', '#d8c8a0', 'center');
+  text(c, 'Exit portal is behind you', X + RW / 2, 970, 'italic 26px Georgia, serif', '#bba878', 'center');
+}
+function sandboxClick(id, h) {
+  if (id.startsWith('tab:')) sbState.tab = id.slice(4);
+  else if (id.startsWith('w:')) equip(id.slice(2), h, true);
+  else if (id.startsWith('sp:')) { if (isAuthority()) sandboxSpawn(id.slice(3)); else Net.send({ t: 'spawnReq', kind: id.slice(3) }); }
+  else if (id === 'clear') { if (isAuthority()) sandboxClear(); else Net.send({ t: 'clearReq' }); }
+  else if (id === 'heal') { game.hp = 100; game.dead = false; hudLast = -1; }
+  game.dungeon?.panel?.redraw();
+}
+function sandboxSpawn(kind, x, z) {
+  const D = game.dungeon; if (!D || D.sub !== 'sandbox' || !ENEMY_KINDS[kind]) return;
+  if (x === undefined) {
+    const alive = D.enemyObjs.filter(e => !e.K.dummy && e.state !== 'dead').length;
+    if (alive >= 16) { toast('Too many foes!', 'Clear some first'); return; }
+    x = (Math.random() - 0.5) * 12; z = -7.5 + Math.random() * 3;
+    if (Net.connected) Net.broadcast({ t: 'spawn', s: D.seed, kind, x: r3(x), z: r3(z) });
+  }
+  const spec = { kind, x, z, room: 0, hpMul: 1, dmgMul: 1 };
+  D.enemies.push(spec);
+  const e = new Enemy(D.enemyObjs.length, spec, D.group); e.active = true; D.enemyObjs.push(e);
+  Sound.whoosh(1); D.panel.redraw();
+}
+function sandboxClear(fromNet) {
+  const D = game.dungeon; if (!D) return;
+  for (const e of D.enemyObjs) if (!e.K.dummy && e.state !== 'dead') { e.state = 'dead'; e.t = 6; }
+  if (!fromNet && Net.connected && Net.isHost) Net.broadcast({ t: 'clearE', s: D.seed });
+  D.panel?.redraw();
+}
+function drawScore(c, W, H) {
+  const g = c.createLinearGradient(0, 0, 0, H); g.addColorStop(0, '#2b1d10'); g.addColorStop(1, '#150e07');
+  c.fillStyle = g; c.fillRect(0, 0, W, H); c.strokeStyle = '#c9a45c'; c.lineWidth = 8; c.strokeRect(8, 8, W - 16, H - 16);
+  text(c, 'PvP ARENA', W / 2, 60, 'bold 56px Georgia, serif', '#ffe2a0', 'center');
+  text(c, 'Knight', 60, 130, 'bold 32px Georgia, serif', '#c9a45c'); text(c, 'Kills', 640, 130, 'bold 32px Georgia, serif', '#c9a45c', 'center'); text(c, 'Deaths', 850, 130, 'bold 32px Georgia, serif', '#c9a45c', 'center');
+  const ids = [meId(), ...[...remotes.values()].filter(r => r.mode === modeKey()).map(r => r.id)];
+  const nm = id => id === meId() ? save.name + ' (you)' : (remotes.get(id)?.name || 'Knight');
+  ids.sort((a, b) => (game.score[b]?.k || 0) - (game.score[a]?.k || 0)).slice(0, 8).forEach((id, i) => {
+    const y = 190 + i * 56, sc = game.score[id] || { k: 0, d: 0 };
+    text(c, nm(id), 60, y, '32px Georgia, serif', '#f3e6c8'); text(c, String(sc.k), 640, y, 'bold 34px Georgia, serif', '#ffe2a0', 'center'); text(c, String(sc.d), 850, y, '34px Georgia, serif', '#e8a0a0', 'center');
+  });
+  if (!Net.connected) text(c, 'Host a game in the book to duel friends', W / 2, H - 50, 'italic 28px Georgia, serif', '#bba878', 'center');
+}
+function applyKill(killer, victim) {
+  const sc = game.score;
+  (sc[killer] ||= { k: 0, d: 0 }).k++; (sc[victim] ||= { k: 0, d: 0 }).d++;
+  const nm = id => id === meId() ? save.name : (remotes.get(id)?.name || 'Knight');
+  toast(`${nm(killer)} defeated ${nm(victim)}`, '', killer === meId() ? '#ffe2a0' : '#ff8080', 2.5);
+  if (killer === meId()) Sound.fanfare();
+  game.dungeon?.panel?.redraw(); hudLast = -1;
+}
+function destroyDungeon() {
+  const D = game.dungeon; if (!D) return;
+  scene.remove(D.group);
+  D.group.traverse(o => { if (o.isMesh && o.geometry && !Object.values(KG).includes(o.geometry)) o.geometry.dispose(); });
+  game.dungeon = null; torchFlames.length = 0;
+}
+
+/* =====================================================================
+   MODES: lobby <-> dungeon
+   ===================================================================== */
+function setLighting(kind) {
+  const away = kind !== 'lobby';
+  lobbyLights.forEach(l => l.visible = !away);
+  torchLights.forEach(l => l.visible = away);
+  lantern.visible = kind === 'dungeon'; moon.visible = kind === 'arena';
+  hemi.intensity = kind === 'dungeon' ? 0.22 : kind === 'arena' ? 0.45 : 0.8;
+  scene.environmentIntensity = kind === 'dungeon' ? 0.3 : kind === 'arena' ? 0.55 : 0.7;
+  scene.fog = kind === 'dungeon' ? new THREE.FogExp2(0x0a0806, 0.055) : null;
+  scene.background.set(kind === 'dungeon' ? 0x050403 : kind === 'arena' ? 0x0c1222 : 0x0b0907);
+}
+function enterLobby(msg) {
+  destroyDungeon(); closeBook();
+  if (game.rewardWeapon) { game.rewardWeapon.dispose(); game.rewardWeapon = null; }
+  game.mode = 'lobby'; game.dead = false; game.hp = 100; game.victory = false; game.portalCd = 2.5;
+  lobby.group.visible = true; setLighting('lobby'); hudP.mesh.visible = false;
+  torchFlames.length = 0;
+  rebuildLobbyFlames();
+  teleport(slotX(game.slot), 1.6, 0);
+  if (!myWeapon || !isUnlocked(myWeapon.def.id)) equip(save.equipped);
+  else if (!myWeapon.primary) giveToHand(myWeapon, hands.right);
+  menuP.redraw(); signP.redraw();
+  if (msg) toast(msg[0], msg[1] || '', msg[2]);
+}
+let lobbyFlameRecs = [];
+function rebuildLobbyFlames() { torchFlames.length = 0; torchFlames.push(...lobbyFlameRecs); }
+function requestStartDungeon() {
+  if (Net.connected && !Net.isHost) { toast('Only the host can open the gate', 'Wait for your host to enter'); return; }
+  const mode = bookState.sel, seed = (Math.random() * 2147483647) | 0, level = save.cleared + 1, n = 1 + (Net.connected ? Net.conns.size : 0);
+  if (Net.connected) Net.broadcast({ t: 'start', seed, level, n, mode });
+  enterDungeon(seed, level, n, mode);
+}
+function enterDungeon(seed, level, n, sub = 'dungeon') {
+  closeBook(); destroyDungeon();
+  if (game.rewardWeapon) { game.rewardWeapon.dispose(); game.rewardWeapon = null; }
+  Object.assign(game, { seed, level, sub, mode: 'dungeon', hp: 100, dead: false, victory: false, allDeadT: 0, lastDmg: -99, score: {} });
+  lobby.group.visible = false; setLighting(sub === 'dungeon' ? 'dungeon' : 'arena');
+  const D = sub === 'dungeon' ? generateDungeon(seed, level, n) : generateArena(seed, sub); game.dungeon = D;
+  if (sub === 'dungeon') buildDungeon(D); else buildArena(D);
+  const sp = spawnPoint(); teleport(sp.x, sp.z, sp.yaw);
+  if (myWeapon && !myWeapon.primary) giveToHand(myWeapon, hands.right);
+  hudP.mesh.visible = true; hudLast = -1;
+  if (sub === 'dungeon') toast(`Dungeon ${level}`, 'Clear every chamber · slay the guardian', '#ffe2a0', 4);
+  else if (sub === 'sandbox') toast('Sandbox', 'Any weapon, spawn foes, hit the dummies · board on your right', '#ffe2a0', 4);
+  else toast('PvP Arena', Net.connected ? 'Duel your friends · scoreboard on your right' : 'Host a game in the book to duel friends', '#ffb627', 4);
+  Sound.rumble();
+}
+
+/* =====================================================================
+   DUNGEON UPDATE: AI, combat, doors, victory
+   ===================================================================== */
+const _cA = V3(), _cB = V3(), _hd = V3();
+function isAuthority() { return !Net.connected || Net.isHost; }
+function dungeonPlayers() {
+  const arr = [];
+  if (!game.dead) arr.push({ id: 'me', p: camera.getWorldPosition(V3()) });
+  for (const r of remotes.values()) if (r.mode === modeKey() && r.hp > 0) arr.push({ id: r.id, p: r.cur.head.p });
+  return arr;
+}
+function damagePlayer(dmg, e, from) {
+  if (game.dead || game.victory) return;
+  game.hp -= dmg; game.lastDmg = game.time;
+  flash.material.opacity = 0.45; Sound.hurt();
+  for (const h of HAND_LIST) pulse(h, 0.9, 120);
+  if (game.hp <= 0) {
+    game.hp = 0; game.dead = true; game.deadT = 0; Sound.death();
+    if (game.sub !== 'dungeon') toast('You have fallen', game.sub === 'pvp' ? 'Respawning in 4 seconds…' : 'Respawning…', '#ff6060', 3);
+    else if (!Net.connected) toast('You have fallen', 'Returning to your chamber…', '#ff6060', 3.5);
+    else toast('You have fallen', 'Rising again in 10 seconds…', '#ff6060', 4);
+    if (game.sub === 'pvp' && from) { Net.send({ t: 'kill', killer: from, victim: meId() }); applyKill(from, meId()); }
+  }
+}
+function hitEnemy(e, dmg, dir) {
+  const fx = e.kind === 'skeleton' ? [0.95, 0.92, 0.85] : (e.K.mat === 'dark' ? [1, 0.7, 0.3] : [0.5, 0.05, 0.05]);
+  sparks(SEG_HIT, 14, fx, 2.5); dmgNumber(SEG_HIT, dmg);
+  if (e.K.mat === 'dark') Sound.clang(0.8); else if (e.kind === 'skeleton') Sound.crack(); else Sound.thud();
+  e.flash = 0.2;
+  if (isAuthority()) { if (e.takeHit(dmg, dir.x, dir.z)) Sound.thud(1.2); }
+  else Net.send({ t: 'hit', s: game.seed, i: e.idx, d: dmg, x: r3(dir.x), z: r3(dir.z) });
+}
+function updateDungeon(dt) {
+  const D = game.dungeon; if (!D) return;
+  const auth = isAuthority(), players = auth ? dungeonPlayers() : null;
+  for (const e of D.enemyObjs) {
+    if (auth) { e.think(dt, players, D); e.physics(dt, D); } else e.netStep(dt);
+  }
+  if (auth) {
+    const E = D.enemyObjs;
+    for (let i = 0; i < E.length; i++) for (let j = i + 1; j < E.length; j++) {
+      const a = E[i], b = E[j]; if (a.state === 'dead' || b.state === 'dead') continue;
+      const dx = b.pos.x - a.pos.x, dz = b.pos.z - a.pos.z, d = Math.hypot(dx, dz), m = 0.4 * (a.s + b.s);
+      if (d < m && d > 1e-4) {
+        const p = (m - d) / (a.K.dummy || b.K.dummy ? 1 : 2);
+        if (!a.K.dummy) { a.pos.x -= dx / d * p; a.pos.z -= dz / d * p; }
+        if (!b.K.dummy) { b.pos.x += dx / d * p; b.pos.z += dz / d * p; }
+      }
+    }
+  }
+  for (const e of D.enemyObjs) e.animate(dt);
+  const head = camera.getWorldPosition(_hd);
+  const w = myWeapon, armed = w && w.primary;
+  // --- player weapon vs enemies ---
+  if (armed && !game.dead) {
+    const speed = w.tipVel.length();
+    for (const e of D.enemyObjs) {
+      e.hitCd -= dt;
+      if (e.state === 'dead' || e.hitCd > 0 || speed < 2.0) continue;
+      if (Math.hypot(e.pos.x - head.x, e.pos.z - head.z) > 3.5) continue;
+      const s = e.s;
+      _cA.set(e.pos.x, 0.35 * s, e.pos.z); _cB.set(e.pos.x, 1.5 * s, e.pos.z);
+      const rr = w.T.r + 0.2 * s;
+      let d2 = segSegDist2(w.wa, w.wb, _cA, _cB), mult = 1;
+      if (d2 > rr * rr) {
+        _cA.set(e.pos.x, 1.6 * s, e.pos.z);
+        d2 = segSegDist2(w.wa, w.wb, _cA, _cA); mult = 1.5;
+        if (d2 > (w.T.r + 0.13 * s) ** 2) continue;
+      }
+      const dmg = Math.round(w.def.dmg * clamp(speed / 5, 0.4, 1.8) * (w.twoHand ? 1.2 : 1) * mult);
+      const dir = _v4.copy(w.tipVel); dir.y = 0; if (dir.lengthSq() < 1e-6) dir.set(e.pos.x - head.x, 0, e.pos.z - head.z); dir.normalize();
+      e.hitCd = 0.42;
+      hitEnemy(e, dmg, dir);
+      pulse(w.primary, 0.8, 50); if (w.secondary) pulse(w.secondary, 0.6, 50);
+    }
+  }
+  // --- PvP: your weapon vs other knights (their weapon can parry yours) ---
+  if (game.sub === 'pvp' && armed && !game.dead) {
+    const speed = w.tipVel.length();
+    for (const r of remotes.values()) {
+      r.hitCd = (r.hitCd || 0) - dt;
+      if (r.mode !== modeKey() || r.hp <= 0 || r.hitCd > 0 || speed < 2.0) continue;
+      const rh = r.cur.head.p;
+      if (Math.hypot(rh.x - head.x, rh.z - head.z) > 3.5) continue;
+      const rw = r.weapon;
+      if (rw) {
+        rw.root.updateMatrixWorld(true);
+        rw.model.localToWorld(rw.wa.copy(rw.hitA)); rw.model.localToWorld(rw.wb.copy(rw.hitB));
+        if (segSegDist2(w.wa, w.wb, rw.wa, rw.wb) < 0.075 * 0.075) {
+          r.hitCd = 0.35; sparks(SEG_HIT, 24, [1, 0.8, 0.35], 4); Sound.clang(1);
+          pulse(w.primary, 1, 80); Net.sendTo(r.id, { t: 'clash' }); continue;
+        }
+      }
+      _cA.copy(rh); _cB.set(rh.x, rh.y - 0.9, rh.z);
+      if (segSegDist2(w.wa, w.wb, _cA, _cB) > (w.T.r + 0.22) ** 2) continue;
+      const mult = segSegDist2(w.wa, w.wb, _cA, _cA) < (w.T.r + 0.14) ** 2 ? 1.5 : 1;
+      const dmg = Math.max(1, Math.round(w.def.dmg * 0.35 * clamp(speed / 5, 0.4, 1.8) * (w.twoHand ? 1.2 : 1) * mult));
+      r.hitCd = 0.45;
+      sparks(SEG_HIT, 16, [1, 0.75, 0.3], 3); Sound.clang(0.8); dmgNumber(SEG_HIT, dmg, '#ff9a6a');
+      pulse(w.primary, 0.8, 50); if (w.secondary) pulse(w.secondary, 0.6, 50);
+      Net.sendTo(r.id, { t: 'phit', d: dmg });
+    }
+  }
+  // --- enemy strikes vs player (blocking with your weapon!) ---
+  if (!game.dead) {
+    for (const e of D.enemyObjs) {
+      if (e.state !== 'strike' || e.lastHitStrike === e.strikeN) continue;
+      if (Math.hypot(e.pos.x - head.x, e.pos.z - head.z) > e.reach + 1.0) continue;
+      if (armed && segSegDist2(e.wa, e.wb, w.wa, w.wb) < 0.075 * 0.075) {
+        e.lastHitStrike = e.strikeN;
+        sparks(SEG_HIT, 26, [1, 0.8, 0.35], 4); Sound.clang(1);
+        pulse(w.primary, 1, 90); if (w.secondary) pulse(w.secondary, 1, 90);
+        if (isAuthority()) e.blocked(); else Net.send({ t: 'blk', s: game.seed, i: e.idx });
+        continue;
+      }
+      _cA.copy(head); _cB.set(head.x, head.y - 0.85, head.z);
+      if (segSegDist2(e.wa, e.wb, _cA, _cB) < 0.26 * 0.26) {
+        e.lastHitStrike = e.strikeN;
+        sparks(SEG_HIT, 18, [1, 0.75, 0.3], 3); Sound.clang(0.7);
+        damagePlayer(e.dmg, e);
+      }
+    }
+  }
+  // --- rooms / doors / victory ---
+  D.rooms.forEach((room, i) => {
+    if (room.cleared || !room.enemies.length) return;
+    if (room.enemies.every(ei => D.enemyObjs[ei].state === 'dead')) {
+      room.cleared = true;
+      if (room.kind === 'boss') onVictory();
+      else if (D.doors[i]) { D.doors[i].open = true; Sound.rumble(); toast('The gate rises', `Chamber ${i} cleared`, '#ffe2a0', 2.5); }
+    }
+  });
+  for (const door of D.doors) {
+    door.t = clamp(door.t + (door.open ? dt / 2.2 : -dt), 0, 1);
+    door.mesh.position.y = 2.8 * door.t * door.t * (3 - 2 * door.t);
+  }
+  // torches -> nearest light pool
+  const sorted = torchFlames.map(f => [f, f.pos.distanceToSquared(head)]).sort((a, b) => a[1] - b[1]);
+  torchLights.forEach((l, i) => {
+    const f = sorted[i]; if (!f) { l.intensity = 0; return; }
+    l.position.copy(f[0].pos); l.intensity = 12 + 3 * Math.sin(game.time * 11 + f[0].phase);
+  });
+  // health regen / death
+  if (!game.dead && game.hp < 100 && game.time - game.lastDmg > 6) game.hp = Math.min(100, game.hp + 4 * dt);
+  if (game.dead) {
+    game.deadT += dt;
+    const sub = game.sub;
+    if (sub === 'dungeon' && !Net.connected && game.deadT > 3.5) { enterLobby(['Dungeon failed', 'Train and try again', '#ff8080']); return; }
+    const wait = sub === 'dungeon' ? 10 : sub === 'pvp' ? 4 : 3;
+    if ((sub !== 'dungeon' || Net.connected) && game.deadT > wait) {
+      game.dead = false; game.hp = 100; const sp = spawnPoint(); teleport(sp.x, sp.z, sp.yaw); toast('You rise again', '', '#ffe2a0', 2);
+    }
+  }
+  if (game.sub !== 'dungeon') {
+    D.exitMesh.children[1].rotation.z += dt;
+    if (Math.hypot(head.x - D.exit.x, head.z - D.exit.z) < 0.8) { enterLobby(['Back in your chamber', '']); return; }
+  }
+  if (game.sub === 'dungeon' && Net.connected && Net.isHost) {
+    const all = [game.dead, ...[...remotes.values()].filter(r => r.mode === modeKey()).map(r => r.hp <= 0)];
+    game.allDeadT = all.every(x => x) && !game.victory ? game.allDeadT + dt : 0;
+    if (game.allDeadT > 1.5) { Net.broadcast({ t: 'fail' }); enterLobby(['Your party has fallen', 'Regroup and try again', '#ff8080']); return; }
+  }
+  // victory: chest, reward, exit portal
+  if (game.victory) {
+    D.chestLid.rotation.x = Math.max(-1.9, D.chestLid.rotation.x - dt * 2);
+    const rw = game.rewardWeapon;
+    if (rw) {
+      rw.root.position.set(D.chest.x, 1.25 + Math.sin(game.time * 2) * 0.06, D.chest.z);
+      rw.root.quaternion.setFromEuler(_e1.set(Math.PI / 2, game.time * 1.2, 0, 'YXZ'));
+      rw.root.updateMatrixWorld(true);
+      if (Math.random() < 0.3) sparks(rw.root.position, 1, [1, 0.85, 0.4], 0.6);
+    }
+    D.exitMesh.rotation.y = 0;
+    D.exitMesh.children[1].rotation.z += dt;
+    if (Math.hypot(head.x - D.exit.x, head.z - D.exit.z) < 0.8) { enterLobby([`Dungeon ${D.level} conquered`, 'Your armory grows', '#ffe2a0']); return; }
+  }
+  const hpR = Math.ceil(game.hp);
+  if (hpR !== hudLast) { hudLast = hpR; hudP.redraw(); }
+}
+function onVictory() {
+  const D = game.dungeon; if (game.victory) return;
+  game.victory = true; game.hp = 100;
+  const r = rollReward(D.level);
+  save.cleared++;
+  if (r) { save.unlocked.push(r.id); game.reward = r; }
+  persist();
+  D.exitMesh.visible = true; Sound.fanfare();
+  if (r) {
+    game.rewardWeapon = new Weapon(r, true);
+    toast(`${RAR[r.rarity].label} UNLOCKED`, `${r.name} — grab it from the chest!`, RAR[r.rarity].color, 6);
+  } else toast('Champion of the Realm', 'Every weapon is already yours', '#ffb627', 6);
+  menuP.redraw(); signP.redraw(); hudP.redraw();
+}
+
+/* =====================================================================
+   MULTIPLAYER (PeerJS — WebRTC, join codes)
+   ===================================================================== */
+const remotes = new Map();
+function getRemote(id) {
+  let r = remotes.get(id);
+  if (!r) {
+    const mk = () => ({ head: { p: V3(0, 1.6, 0), q: new THREE.Quaternion() }, left: { p: V3(), q: new THREE.Quaternion(), curl: 0.15, vis: true }, right: { p: V3(), q: new THREE.Quaternion(), curl: 0.15, vis: true } });
+    r = { id, knight: makeKnight(false), tgt: mk(), cur: mk(), weapon: null, weaponId: '', wTgt: { p: V3(), q: new THREE.Quaternion() }, name: '', mode: '', hp: 100, seen: performance.now(), fresh: true };
+    remotes.set(id, r);
+    if (bookState.open) bookP.redraw();
+    setTimeout(() => game.dungeon?.panel?.redraw(), 500);
+  }
+  return r;
+}
+function removeRemote(id) {
+  const r = remotes.get(id); if (!r) return;
+  disposeKnight(r.knight); if (r.weapon) r.weapon.dispose();
+  remotes.delete(id); if (bookState.open) bookP.redraw();
+}
+function clearRemotes() { for (const id of [...remotes.keys()]) removeRemote(id); }
+const packPQ = (p, q) => [r3(p.x), r3(p.y), r3(p.z), r3(q.x), r3(q.y), r3(q.z), r3(q.w)];
+function unpackPQ(a, o) { o.p.set(a[0], a[1], a[2]); o.q.set(a[3], a[4], a[5], a[6]).normalize(); }
+function applyPose(d) {
+  if (d.id === Net.myId) return;
+  const r = getRemote(d.id); r.seen = performance.now();
+  if (r.name !== d.n) { r.name = d.n; setKnightName(r.knight, d.n); if (bookState.open) bookP.redraw(); }
+  r.mode = d.m; r.hp = d.hp;
+  unpackPQ(d.h, r.tgt.head); unpackPQ(d.l, r.tgt.left); unpackPQ(d.r, r.tgt.right);
+  r.tgt.left.curl = d.l[7]; r.tgt.right.curl = d.r[7];
+  if (d.w !== r.weaponId) {
+    if (r.weapon) r.weapon.dispose();
+    r.weapon = WEAPON_BY_ID[d.w] ? new Weapon(WEAPON_BY_ID[d.w], true) : null; r.weaponId = d.w;
+  }
+  if (d.wp) unpackPQ(d.wp, r.wTgt);
+  if (r.fresh) { // snap first pose
+    for (const k of ['head', 'left', 'right']) { r.cur[k].p.copy(r.tgt[k].p); r.cur[k].q.copy(r.tgt[k].q); }
+    r.fresh = false;
+  }
+}
+const Net = {
+  peer: null, isHost: false, connected: false, code: '', hostConn: null, conns: new Map(), status: 'Playing solo', myId: null, nextSlot: 1,
+  setStatus(s) { this.status = s; if (bookState.open) bookP.redraw(); },
+  genCode() { const A = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; let s = ''; for (let i = 0; i < 5; i++) s += A[Math.floor(Math.random() * A.length)]; return s; },
+  available() { if (typeof Peer === 'undefined') { this.setStatus('Multiplayer library failed to load'); return false; } return true; },
+  host() {
+    if (!this.available()) return;
+    this.leave(true); this.isHost = true; this.code = this.genCode(); this.nextSlot = 1;
+    this.setStatus('Opening the gates…');
+    const peer = this.peer = new Peer(CONFIG.peerPrefix + this.code);
+    peer.on('open', id => { this.myId = id; this.connected = true; game.slot = 0; this.setStatus('Hosting — friends join with your code'); });
+    peer.on('connection', conn => {
+      conn.on('open', () => {
+        this.conns.set(conn.peer, conn);
+        conn.send({ t: 'welcome', slot: this.nextSlot++, code: this.code, sel: bookState.sel });
+        this.setStatus(`Hosting — ${this.conns.size} friend(s) joined`);
+      });
+      conn.on('data', d => this.onData(d, conn));
+      const bye = () => { if (!this.conns.has(conn.peer)) return; this.conns.delete(conn.peer); removeRemote(conn.peer); this.broadcast({ t: 'leave', id: conn.peer }); this.setStatus(`Hosting — ${this.conns.size} friend(s) joined`); };
+      conn.on('close', bye); conn.on('error', bye);
+    });
+    peer.on('error', e => {
+      if (e.type === 'unavailable-id') { this.host(); return; }
+      this.setStatus('Network error: ' + e.type);
+    });
+  },
+  join(code) {
+    if (!this.available()) return;
+    this.leave(true); this.isHost = false; this.code = code;
+    this.setStatus('Searching for ' + code + '…');
+    const peer = this.peer = new Peer();
+    peer.on('open', id => {
+      this.myId = id;
+      const c = this.hostConn = peer.connect(CONFIG.peerPrefix + code, { reliable: true });
+      c.on('open', () => { this.connected = true; this.setStatus('Joined ' + code); toast('Joined the fellowship', code); });
+      c.on('data', d => this.onData(d, c));
+      c.on('close', () => this.lostHost());
+      c.on('error', () => this.lostHost());
+    });
+    peer.on('error', e => {
+      this.setStatus(e.type === 'peer-unavailable' ? 'No game found with code ' + code : 'Network error: ' + e.type);
+      if (e.type === 'peer-unavailable') { this.connected = false; }
+    });
+  },
+  lostHost() {
+    if (!this.connected) return;
+    this.connected = false; clearRemotes(); this.setStatus('Host left — playing solo');
+    if (game.mode === 'dungeon') enterLobby(['Connection lost', 'The host has left', '#ff8080']);
+  },
+  leave(silent) {
+    try { this.peer?.destroy(); } catch (e) { }
+    this.peer = null; this.connected = false; this.isHost = false; this.hostConn = null; this.conns.clear();
+    clearRemotes(); game.slot = 0;
+    if (!silent) this.setStatus('Playing solo');
+  },
+  send(m) {
+    if (!this.connected) return;
+    if (this.isHost) this.broadcast(m); else if (this.hostConn?.open) this.hostConn.send(m);
+  },
+  sendTo(id, m) {
+    if (!this.connected) return;
+    m.to = id; m.from = this.myId;
+    if (this.isHost) { const c = this.conns.get(id); if (c?.open) c.send(m); }
+    else if (this.hostConn?.open) this.hostConn.send(m);
+  },
+  broadcast(m, except) { for (const [id, c] of this.conns) if (id !== except && c.open) c.send(m); },
+  onData(d, conn) {
+    if (!d || !d.t) return;
+    switch (d.t) {
+      case 'welcome': game.slot = d.slot; if (d.sel) { bookState.sel = d.sel; signP.redraw(); } if (game.mode === 'lobby') teleport(slotX(game.slot), 1.6, 0); break;
+      case 'sel': if (!this.isHost) { bookState.sel = d.sel; signP.redraw(); if (bookState.open) bookP.redraw(); } break;
+      case 'phit': case 'clash': {
+        if (this.isHost && d.to !== this.myId) { const c = this.conns.get(d.to); if (c?.open) c.send(d); break; }
+        if (d.t === 'phit') { if (game.mode === 'dungeon' && game.sub === 'pvp') damagePlayer(d.d, null, d.from); }
+        else { Sound.clang(0.8); for (const h of HAND_LIST) pulse(h, 0.8, 60); }
+        break;
+      }
+      case 'kill': if (this.isHost) this.broadcast(d, conn.peer); if (game.mode === 'dungeon' && game.sub === 'pvp') applyKill(d.killer, d.victim); break;
+      case 'spawn': if (!this.isHost && game.dungeon && d.s === game.seed) sandboxSpawn(d.kind, d.x, d.z); break;
+      case 'spawnReq': if (this.isHost) sandboxSpawn(d.kind); break;
+      case 'clearE': if (!this.isHost && game.dungeon && d.s === game.seed) sandboxClear(true); break;
+      case 'clearReq': if (this.isHost) sandboxClear(); break;
+      case 'p': if (this.isHost) { d.id = conn.peer; this.broadcast(d, conn.peer); } applyPose(d); break;
+      case 'leave': removeRemote(d.id); break;
+      case 'start': if (!this.isHost) enterDungeon(d.seed, d.level, d.n, d.mode || 'dungeon'); break;
+      case 'fail': if (!this.isHost && game.mode === 'dungeon') enterLobby(['Your party has fallen', 'Regroup and try again', '#ff8080']); break;
+      case 'e': {
+        const D = game.dungeon; if (this.isHost || !D || d.s !== game.seed) break;
+        d.a.forEach((a, i) => {
+          const e = D.enemyObjs[i]; if (!e) return;
+          e.netPos.set(a[0], 0, a[1]); e.netRy = a[2];
+          const st = STATES[a[3]];
+          if (st !== e.state) { if (st === 'dead') Sound.thud(0.8); e.state = st; e.t = a[4]; }
+          e.hp = a[5]; e.strikeN = a[6]; e.active = !!a[7];
+        });
+        break;
+      }
+      case 'hit': { const D = game.dungeon; if (!this.isHost || !D || d.s !== game.seed) break; const e = D.enemyObjs[d.i]; if (e) { e.takeHit(d.d, d.x, d.z); } break; }
+      case 'blk': { const D = game.dungeon; if (!this.isHost || !D || d.s !== game.seed) break; const e = D.enemyObjs[d.i]; if (e) e.blocked(); break; }
+    }
+  },
+};
+const meId = () => Net.myId || 'me';
+let netAcc = 0, enAcc = 0;
+function netTick(dt) {
+  if (!Net.connected) return;
+  netAcc += dt; enAcc += dt;
+  if (netAcc > 0.05) {
+    netAcc = 0;
+    const lp = localPose, w = myWeapon;
+    const msg = {
+      t: 'p', id: Net.myId, n: save.name, m: modeKey(), hp: Math.ceil(game.hp),
+      h: packPQ(lp.head.p, lp.head.q),
+      l: [...packPQ(lp.left.p, lp.left.q), r3(lp.left.curl)], r: [...packPQ(lp.right.p, lp.right.q), r3(lp.right.curl)],
+      w: w ? w.def.id : '', wp: w ? packPQ(w.root.position, w.root.quaternion) : null,
+    };
+    Net.send(msg);
+  }
+  if (Net.isHost && game.mode === 'dungeon' && game.dungeon && enAcc > 0.066) {
+    enAcc = 0;
+    const a = game.dungeon.enemyObjs.map(e => [r3(e.pos.x), r3(e.pos.z), r3(e.ry), STATES.indexOf(e.state), r3(e.t), Math.ceil(e.hp), e.strikeN, e.active ? 1 : 0]);
+    Net.broadcast({ t: 'e', s: game.seed, a });
+  }
+}
+function updateRemotes(dt) {
+  const k = lerpK(14, dt), now = performance.now(), mk = modeKey();
+  for (const r of [...remotes.values()]) {
+    if (now - r.seen > 8000) { removeRemote(r.id); continue; }
+    const vis = r.mode === mk;
+    r.knight.group.visible = vis;
+    if (r.weapon) r.weapon.root.visible = vis;
+    if (!vis) continue;
+    for (const key of ['head', 'left', 'right']) { r.cur[key].p.lerp(r.tgt[key].p, k); r.cur[key].q.slerp(r.tgt[key].q, k); }
+    r.cur.left.curl = r.tgt.left.curl; r.cur.right.curl = r.tgt.right.curl;
+    updateKnight(r.knight, r.cur, dt);
+    if (r.weapon) { r.weapon.root.position.lerp(r.wTgt.p, k); r.weapon.root.quaternion.slerp(r.wTgt.q, k); }
+  }
+}
+
+/* =====================================================================
+   LOCAL KNIGHT POSE
+   ===================================================================== */
+function updateLocalKnight(dt) {
+  camera.getWorldPosition(localPose.head.p); camera.getWorldQuaternion(localPose.head.q);
+  for (const h of HAND_LIST) {
+    const d = localPose[h.side];
+    if (myWeapon && myWeapon.secondary === h) {
+      myWeapon.model.localToWorld(d.p.set(0, myWeapon.secY, 0)); d.q.copy(myWeapon.root.quaternion); d.curl = 1;
+    } else { d.p.copy(h.pos); d.q.copy(h.quat); d.curl = h.holding ? 1 : Math.max(0.12, h.squeeze); }
+    d.vis = h.active;
+  }
+  updateKnight(localKnight, localPose, dt);
+}
+
+/* =====================================================================
+   START / MAIN LOOP
+   ===================================================================== */
+buildLobby();
+lobbyFlameRecs = [...torchFlames];
+let xrSupported = false;
+const vrNote = document.getElementById('vrNote'), swordBtn = document.getElementById('startSword');
+const NO_VR = 'Silver Vanguard is a VR-only game — open this page in the Meta Quest Browser on your headset';
+function setNoVR(msg) { xrSupported = false; vrNote.textContent = msg; swordBtn.classList.add('disabled'); }
+if (navigator.xr) navigator.xr.isSessionSupported('immersive-vr').then(ok => {
+  if (ok) { xrSupported = true; vrNote.textContent = 'Headset ready — press the sword to enter VR'; swordBtn.classList.remove('disabled'); }
+  else setNoVR(NO_VR);
+}).catch(() => setNoVR(NO_VR));
+else setNoVR(NO_VR);
+
+function showTitle() { document.getElementById('title').style.display = 'flex'; }
+async function startGame() {
+  if (!xrSupported) { vrNote.textContent = NO_VR; return; }
+  Sound.init();
+  try {
+    const session = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor', 'bounded-floor'] });
+    await renderer.xr.setSession(session);
+    document.getElementById('title').style.display = 'none';
+    session.addEventListener('end', () => showTitle());
+    if (game.mode === 'title') enterLobby(['Welcome, ' + save.name, 'Armory on your right · the book picks Dungeon, Sandbox or PvP']);
+    const sp = game.mode === 'lobby' ? { x: slotX(game.slot), z: 1.6, yaw: 0 } : spawnPoint();
+    teleport(sp.x, sp.z, sp.yaw);
+  } catch (e) {
+    console.warn('Could not start VR', e);
+    vrNote.textContent = 'Could not start VR — make sure your headset is on and try again';
+  }
+}
+document.getElementById('startSword').addEventListener('click', startGame);
+
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.05);
+  game.time += dt;
+  if (renderer.xr.isPresenting) renderer.xr.updateCamera(camera);
+  if (game.pendingTeleport) { applyTeleport(game.pendingTeleport); game.pendingTeleport = null; }
+  if (game.mode !== 'title' && renderer.xr.isPresenting) {
+    updateInput(dt);
+    updateLocomotion(dt);
+    for (const h of HAND_LIST) h.trigConsumed = false;
+    updateRays();
+    updateGrab();
+    if (myWeapon) updateWeapon(myWeapon, dt);
+    if (game.mode === 'lobby') {
+      portalDisc.material.map.rotation += dt * 0.6;
+      const head = camera.getWorldPosition(_v5);
+      game.portalCd -= dt;
+      if (game.portalCd <= 0 && head.z < -3.25 && Math.abs(head.x) < 0.9) { game.portalCd = 3; requestStartDungeon(); }
+      bookState.openT = clamp(bookState.openT + (bookState.open ? dt : -dt) * 3, 0, 1);
+      bookCoverL.rotation.z = bookState.openT * 0.25; bookCoverR.rotation.z = -bookState.openT * 0.25;
+      if (bookState.open && Math.floor(game.time * 2) !== Math.floor((game.time - dt) * 2)) bookP.redraw();
+    } else if (game.mode === 'dungeon') updateDungeon(dt);
+    flickerTorches(game.time);
+    updateLocalKnight(dt);
+    updateRemotes(dt);
+    netTick(dt);
+    updateSparks(dt); updateDmgNumbers(dt);
+    if (toastT > 0) { toastT -= dt; toastP.mesh.material.opacity = clamp(toastT / 0.6, 0, 1); if (toastT <= 0) toastP.mesh.visible = false; }
+    flash.material.opacity = Math.max(game.dead ? 0.35 : 0, flash.material.opacity - dt * 0.9);
+  }
+  renderer.render(scene, camera);
+});
+</script>
+</body>
+</html>
